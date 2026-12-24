@@ -1,13 +1,13 @@
 """Run every router, policy and fault several times, then print tables with the lowest and highest count.
 
 python matrix.py run NAME=smg:/path/to/smg NAME=vllm:/path/to/vllm-router ...   (results.jsonl, finished runs are skipped)
-python matrix.py checks NAME=... the extra runs that test the conclusions
+python matrix.py checks NAME=... the extra runs that test the conclusions (TAGS="long health" picks some of them)
 python matrix.py table
 """
 import collections, json, os, pathlib, queue, subprocess, sys, threading
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3)); PORT = int(os.environ.get("PORT", 9000))
+OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3)); PORT = int(os.environ.get("PORT", 9000)); TAGS = os.environ.get("TAGS", "").split()
 POLICIES = ("round_robin", "power_of_two", "cache_aware"); FAULTS = ("none", "hang", "frozen", "slow", "cut", "error", "restart")
 HEALTH = "--health-check-endpoint /health_generate --health-check-interval-secs 5 --health-check-timeout-secs 3 --health-failure-threshold 2"
 # tag, routers, engine, policies, fault, options for run.py, options for the router
@@ -29,6 +29,7 @@ CHECKS = [
     ("wedge1", "smg", "vllm", ("round_robin",), "hang", "", "--worker-wedge-secs 1"),
     ("p2creq", "smg", "vllm", ("power_of_two",), "hang", "", "--power-of-two-load-metric requests"),
     ("poll1", "smg", "vllm", ("power_of_two",), "hang", "", "--load-monitor-interval 1"),
+    ("retry", "both", "vllm", ("power_of_two",), "error", "--warm 2 --secs 5 --after 1", ""),
     ("half", "both", "vllm", ("round_robin",), "cut-half", "", ""),
     ("cb3", "both", "vllm", ("round_robin",), "cut", "", "--cb-failure-threshold 3"),
 ]
@@ -42,7 +43,7 @@ def run(kind, builds):
             todo.append(("direct", "", "", "vllm", "round_robin", "none", "", rep, "", ""))
             todo += [(r, v, b, "vllm", pol, f, "", rep, "", "") for f in FAULTS for pol in POLICIES for v, r, b in builds]
         else:
-            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS for pol in pols for v, r, b in builds if who in ("both", r)]
+            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if not TAGS or tag in TAGS for pol in pols for v, r, b in builds if who in ("both", r)]
     done = {key(r) for r in load() if "error" not in r}
     todo = [t for t in todo if (t[1], t[3], t[4], t[5], t[6], t[7]) not in done]; q = queue.Queue(); [q.put(t) for t in todo]
     print(len(todo), "runs to do", flush=True)
