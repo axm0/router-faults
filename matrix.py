@@ -17,6 +17,7 @@ CHECKS = [
     ("long", "both", "vllm", ("round_robin",), "hang", "--secs 260 --rate 10", ""),
     ("long", "both", "sglang", ("round_robin",), "hang", "--secs 260 --rate 10", ""),
     ("long", "both", "vllm", ("round_robin",), "frozen", "--secs 260 --rate 10", ""),
+    ("long", "both", "vllm", ("round_robin",), "cut", "--secs 260 --rate 10", ""),
     ("health", "both", "vllm", ("round_robin",), "hang", "", HEALTH),
     ("reqtimeout", "both", "vllm", ("round_robin",), "hang", "", "--request-timeout-secs 3"),
     ("reqtimeout", "both", "sglang", ("round_robin",), "hang", "", "--request-timeout-secs 3"),

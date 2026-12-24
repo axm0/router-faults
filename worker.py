@@ -5,7 +5,7 @@ python worker.py PORT vllm|sglang
 What is copied, and from where, is listed in the README under "The fake server".
 POST /fault {"mode": ...} sets the fault. "frozen" and "restart" are done from outside by run.py, with signals.
 """
-import asyncio, json, sys, time
+import asyncio, json, sys, time, zlib
 from collections import Counter
 from aiohttp import web
 
@@ -62,6 +62,10 @@ async def models(r):
     return web.json_response(dict(object="list", data=[dict(id="fake", object="model", created=int(started), owned_by=engine, root="fake", max_model_len=32768)]))
 async def version(r): return web.json_response(dict(version="0.32.0"))
 async def load(r): return web.json_response(dict(server_load=0))    # vLLM counts here only with --enable-server-load-tracking
+async def tokenize(r):                          # answered by the web process, so it still works when the engine hangs
+    b = await r.json(); text = b.get("prompt") or " ".join(str(m.get("content")) for m in b.get("messages", []))
+    ids = [zlib.crc32(w.encode()) % 30000 for w in text.split()]
+    return web.json_response(dict(count=len(ids), max_model_len=32768, tokens=ids, token_strs=None))
 async def fault(r):
     global mode
     mode = (await r.json())["mode"]; return web.json_response(dict(mode=mode))
@@ -105,7 +109,7 @@ app = web.Application(middlewares=[count])
 get, post = app.router.add_get, app.router.add_post
 get("/health", health); get("/health_generate", health_generate); get("/v1/models", models); get("/stats", stats); post("/fault", fault)
 post("/v1/chat/completions", chat); get("/ping", health)
-if engine == "vllm": get("/version", version); get("/load", load); get("/metrics", metrics)
+if engine == "vllm": get("/version", version); get("/load", load); get("/metrics", metrics); post("/tokenize", tokenize)
 else:
     get("/v1/loads", loads)
     for p in ("/model_info", "/get_model_info", "/server_info", "/get_server_info"): get(p, info)
