@@ -1,6 +1,6 @@
 """A fake model server that reports what a real vLLM or SGLang server reports while it misbehaves.
 
-python worker.py PORT vllm|sglang
+python worker.py PORT vllm|vllm-scaleout|sglang      (vllm-scaleout is vLLM started with --enable-scale-out)
 
 What is copied, and from where, is listed in the README under "The fake server".
 POST /fault {"mode": ...} sets the fault. "frozen" and "restart" are done from outside by run.py, with signals.
@@ -9,7 +9,8 @@ import asyncio, json, sys, time, zlib
 from collections import Counter
 from aiohttp import web
 
-port, engine = int(sys.argv[1]), sys.argv[2]
+port, engine = int(sys.argv[1]), sys.argv[2].split("-")[0]
+scaleout = sys.argv[2].endswith("-scaleout")
 FIRST, GAP, TOKENS, SLOW = 0.05, 0.01, 20, 20
 mode, served, live, started = "ok", 0, 0, time.time()
 running = 0                      # requests the engine is working on
@@ -62,9 +63,15 @@ async def models(r):
     return web.json_response(dict(object="list", data=[dict(id="fake", object="model", created=int(started), owned_by=engine, root="fake", max_model_len=32768)]))
 async def version(r): return web.json_response(dict(version="0.32.0"))
 async def load(r): return web.json_response(dict(server_load=0))    # vLLM counts here only with --enable-server-load-tracking
+def token_ids(b):
+    text = b.get("prompt") or " ".join(str(m.get("content")) for m in b.get("messages", []))
+    return [zlib.crc32(w.encode()) % 30000 for w in text.split()]
+async def render(r):                            # a stock vLLM answers 403 here
+    if scaleout: return web.json_response(dict(request_id="x", token_ids=token_ids(await r.json()), model="fake", sampling_params={}))
+    msg = "Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them."
+    return web.json_response(dict(error=dict(message=msg, type="PermissionDeniedError", param=None, code=403)), status=403)
 async def tokenize(r):                          # answered by the web process, so it still works when the engine hangs
-    b = await r.json(); text = b.get("prompt") or " ".join(str(m.get("content")) for m in b.get("messages", []))
-    ids = [zlib.crc32(w.encode()) % 30000 for w in text.split()]
+    ids = token_ids(await r.json())
     return web.json_response(dict(count=len(ids), max_model_len=32768, tokens=ids, token_strs=None))
 async def fault(r):
     global mode
@@ -109,7 +116,7 @@ app = web.Application(middlewares=[count])
 get, post = app.router.add_get, app.router.add_post
 get("/health", health); get("/health_generate", health_generate); get("/v1/models", models); get("/stats", stats); post("/fault", fault)
 post("/v1/chat/completions", chat); get("/ping", health)
-if engine == "vllm": get("/version", version); get("/load", load); get("/metrics", metrics); post("/tokenize", tokenize)
+if engine == "vllm": get("/version", version); get("/load", load); get("/metrics", metrics); post("/tokenize", tokenize); post("/v1/chat/completions/render", render)
 else:
     get("/v1/loads", loads)
     for p in ("/model_info", "/get_model_info", "/server_info", "/get_server_info"): get(p, info)

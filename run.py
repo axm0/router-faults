@@ -16,7 +16,7 @@ p.add_argument("--bin", help="router program; default is $SMG_BIN or $VLLM_ROUTE
 p.add_argument("--version", default="", help="label stored with the result")
 p.add_argument("--policy", default="round_robin")
 p.add_argument("--fault", choices=FAULTS, default="none")
-p.add_argument("--engine", choices=("vllm", "sglang"), default="vllm", help="which server the fake one copies")
+p.add_argument("--engine", choices=("vllm", "vllm-scaleout", "sglang"), default="vllm", help="which server the fake one copies")
 p.add_argument("--port", type=int, default=9000, help="router port; the next 4 and port+50 are used too")
 p.add_argument("--rate", type=float, default=20, help="requests per second")
 p.add_argument("--warm", type=float, default=5); p.add_argument("--secs", type=float, default=30, help="fault length")
