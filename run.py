@@ -37,7 +37,7 @@ def router_cmd():
 def start_worker(i): return subprocess.Popen([sys.executable, str(HERE / "worker.py"), str(ports[i]), a.engine], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 async def one(s, rows, phase, i):
-    t = time.time(); r = dict(phase=phase, at=t, why="", first=None); sess = rng.randrange(a.sessions)
+    t = time.monotonic(); r = dict(phase=phase, at=t, why="", first=None); sess = rng.randrange(a.sessions)
     base = f"http://127.0.0.1:{a.port}" if a.router != "direct" else urls[i % 4]
     prompt = f"conversation {sess:04d} " * 20 + f"turn {i}"
     try:
@@ -46,13 +46,13 @@ async def one(s, rows, phase, i):
             else:
                 buf = ""
                 async for chunk in resp.content.iter_any():
-                    if r["first"] is None: r["first"] = time.time() - t
+                    if r["first"] is None: r["first"] = time.monotonic() - t
                     buf += chunk.decode()
                 if '"error"' in buf: r["why"] = "error in stream"
                 elif "[DONE]" not in buf or buf.count('"delta"') < 20: r["why"] = "cut, no error"
     except asyncio.TimeoutError: r["why"] = "timeout"
     except aiohttp.ClientError as e: r["why"] = "cut, " + type(e).__name__
-    r["took"] = time.time() - t; rows.append(r)
+    r["took"] = time.monotonic() - t; rows.append(r)
 
 async def main():
     pathlib.Path(a.logs).mkdir(exist_ok=True)
@@ -66,23 +66,23 @@ async def main():
                 try: await stats(); break
                 except aiohttp.ClientError: await asyncio.sleep(.1)
             if a.router != "direct": rp = subprocess.Popen(router_cmd(), stdout=log, stderr=log)
-            end = time.time() + 90; i = 0      # ready once every server has been given a request
+            end = time.monotonic() + 90; i = 0      # ready once every server has been given a request
             while True:
                 rows = []; await asyncio.gather(*[one(s, rows, "probe", i + k) for k in range(8)]); i += 8
                 if all(x["served"] for x in await stats()) and not any(r["why"] for r in rows): break
-                if time.time() > end or (rp and rp.poll() is not None):
+                if time.monotonic() > end or (rp and rp.poll() is not None):
                     res["error"] = "router not ready: " + rows[0]["why"]; return res
                 await asyncio.sleep(.5)
             await asyncio.sleep(2)
             rows, lag = [], []
             async def send(phase, secs):
                 nonlocal i
-                t0, n, tasks = time.time(), 0, []
+                t0, n, tasks = time.monotonic(), 0, []
                 while n < round(secs * a.rate):
-                    await asyncio.sleep(max(0, t0 + n / a.rate - time.time())); lag.append(time.time() - t0 - n / a.rate)
+                    await asyncio.sleep(max(0, t0 + n / a.rate - time.monotonic())); lag.append(time.monotonic() - t0 - n / a.rate)
                     tasks.append(asyncio.create_task(one(s, rows, phase, i))); i += 1; n += 1
                 return tasks
-            early = await send("before", a.warm); before = await stats(); t_on = time.time()
+            early = await send("before", a.warm); before = await stats(); t_on = time.monotonic()
             if a.fault in BY_REQUEST: await s.post(urls[0] + "/fault", json=dict(mode=a.fault))
             if a.fault == "frozen": procs[0].send_signal(signal.SIGSTOP)
             if a.fault == "restart": procs[0].kill(); procs[0].wait()

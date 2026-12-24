@@ -29,8 +29,8 @@ async def stuck(r):
 
 async def health(r):
     if engine == "vllm": return web.Response()     # checks only that the engine process has not died
-    t = time.time()                                # SGLang waits up to 20 s for any sign of life
-    while time.time() < t + 20:
+    t = time.monotonic()                                # SGLang waits up to 20 s for any sign of life
+    while time.monotonic() < t + 20:
         await asyncio.sleep(1)
         if mode != "hang": return web.Response()
     return web.Response(status=503)
