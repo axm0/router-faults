@@ -2,7 +2,7 @@
 
 python matrix.py run NAME=smg:/path/to/smg NAME=vllm:/path/to/vllm-router ...   (results.jsonl, finished runs are skipped)
 python matrix.py checks NAME=... the extra runs that test the conclusions (TAGS="long health" picks some of them)
-python matrix.py table
+python matrix.py table | short
 """
 import collections, json, os, pathlib, queue, subprocess, sys, threading
 
@@ -60,6 +60,16 @@ def run(kind, builds):
 def span(v):
     v = [x for x in v if x is not None]
     return "-" if not v else str(min(v)) if min(v) == max(v) else f"{min(v)} to {max(v)}"
+def short():
+    """Failed requests per fault and policy, one column per router build."""
+    g = {}; vs = []
+    for r in load():
+        if r["tag"] or "error" in r or not r["version"]: continue
+        g.setdefault((r["fault"], r["policy"]), {}).setdefault(r["version"], []).append(r)
+        if r["version"] not in vs: vs.append(r["version"])
+    vs.sort(); print("| Fault | Policy | " + " | ".join(vs) + " |\n|---|---|" + "---:|" * len(vs))
+    for f in FAULTS:
+        for pol in POLICIES: print(f"| `{f}` | {pol} | " + " | ".join(span([r["over_1s"] if f == "slow" else r["failed"] for r in g.get((f, pol), {}).get(v, [])]) for v in vs) + " |")
 def table():
     rows = load(); print("runs", len(rows), "with errors", sum("error" in r for r in rows)); g = collections.OrderedDict()
     for r in rows:
@@ -71,4 +81,5 @@ def table():
 
 if __name__ == "__main__":
     if sys.argv[1] == "table": table()
+    elif sys.argv[1] == "short": short()
     else: run(sys.argv[1], [(n, *x.split(":", 1)) for n, x in (s.split("=", 1) for s in sys.argv[2:])])
