@@ -16,3 +16,6 @@ SMG 1.17.1 and vLLM router 0.1.18.1. The faulty server's health check still answ
 - Compare with a real vLLM server before calling any of this a bug.
 - Repeat runs are needed.
 - `run.py` still expects the routers at local build paths.
+
+## Reported
+vLLM router, worker that drops streams partway through: https://github.com/vllm-project/router/issues/788 (2026-12-24). On main 44aecf3, 200 of 800 requests failed in each of 3 runs. The short script from the report is `repro.py`.
