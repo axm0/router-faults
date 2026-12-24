@@ -28,6 +28,7 @@ CHECKS = [
     ("reqtimeout", "both", "sglang", ("round_robin",), "hang", "", "--request-timeout-secs 3"),
     ("wedge1", "smg", "vllm", ("round_robin",), "hang", "", "--worker-wedge-secs 1"),
     ("p2creq", "smg", "vllm", ("power_of_two",), "hang", "", "--power-of-two-load-metric requests"),
+    ("poll1", "smg", "vllm", ("power_of_two",), "hang", "", "--load-monitor-interval 1"),
     ("half", "both", "vllm", ("round_robin",), "cut-half", "", ""),
     ("cb3", "both", "vllm", ("round_robin",), "cut", "", "--cb-failure-threshold 3"),
 ]
