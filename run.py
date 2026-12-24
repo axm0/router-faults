@@ -4,7 +4,7 @@ python run.py --router smg --bin /path/to/smg --policy round_robin --fault hang
 The binary can also come from SMG_BIN or VLLM_ROUTER_BIN. Anything after -- goes to the router.
 --router direct skips the router and spreads requests evenly, to test the harness itself.
 """
-import argparse, asyncio, json, os, pathlib, random, signal, subprocess, sys, time
+import argparse, asyncio, json, os, pathlib, random, signal, socket, subprocess, sys, time
 import aiohttp
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -29,6 +29,10 @@ argv = sys.argv[1:]; cut = argv.index("--") if "--" in argv else len(argv)
 a = p.parse_args(argv[:cut]); extra = argv[cut + 1:]
 ports = [a.port + i for i in range(1, 5)]; urls = [f"http://127.0.0.1:{x}" for x in ports]
 rng = random.Random(a.rep)
+
+for x in (a.port, *ports, a.port + 50):      # never talk to somebody else's server
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", x)) == 0: sys.exit(f"port {x} is already in use, pick another --port")
 
 def router_cmd():
     exe = a.bin or os.environ.get("SMG_BIN" if a.router == "smg" else "VLLM_ROUTER_BIN") or ("smg" if a.router == "smg" else "vllm-router")

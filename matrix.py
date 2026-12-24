@@ -7,7 +7,7 @@ python matrix.py table
 import collections, json, os, pathlib, queue, subprocess, sys, threading
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3))
+OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3)); PORT = int(os.environ.get("PORT", 9000))
 POLICIES = ("round_robin", "power_of_two", "cache_aware"); FAULTS = ("none", "hang", "frozen", "slow", "cut", "error", "restart")
 HEALTH = "--health-check-endpoint /health_generate --health-check-interval-secs 5 --health-check-timeout-secs 3 --health-failure-threshold 2"
 # tag, routers, engine, policies, fault, options for run.py, options for the router
@@ -44,7 +44,7 @@ def run(kind, builds):
             try: r, v, b, e, pol, f, tag, rep, o, x = q.get_nowait()
             except queue.Empty: return
             c = [sys.executable, str(HERE / "run.py"), "--router", r, "--version", v, "--engine", e, "--policy", pol, "--fault", f, "--tag", tag,
-                 "--rep", str(rep), "--port", str(9000 + 100 * n), "--out", OUT, *(["--bin", b] if b else []), *o.split(), *(["--", *x.split()] if x else [])]
+                 "--rep", str(rep), "--port", str(PORT + 100 * n), "--out", OUT, *(["--bin", b] if b else []), *o.split(), *(["--", *x.split()] if x else [])]
             z = subprocess.run(c, capture_output=True, text=True)
             if z.returncode: print("FAILED", c, z.stderr[-300:], flush=True)
     lanes = [threading.Thread(target=lane, args=(n,)) for n in range(1, JOBS + 1)]; [t.start() for t in lanes]; [t.join() for t in lanes]
