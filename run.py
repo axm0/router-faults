@@ -5,6 +5,13 @@ The binary can also come from SMG_BIN or VLLM_ROUTER_BIN. Anything after -- goes
 --router direct skips the router and spreads requests evenly, to test the harness itself.
 --engine real uses the vLLM servers that "python real.py start" left running.
 --gate 2 puts gate.py (1: its first version) between the router and the servers, --gate off does the same but it never acts.
+Each fault copies something operators have reported:
+  hang     https://github.com/vllm-project/vllm/issues/70054, https://github.com/vllm-project/vllm/issues/41530, https://github.com/sgl-project/sglang/issues/52854
+  frozen   https://github.com/vllm-project/vllm/issues/63667
+  slow     https://github.com/sgl-project/sglang/issues/56642
+  cut      https://github.com/sgl-project/sglang/issues/3198
+  error    https://github.com/vllm-project/vllm/issues/31859
+  restart  https://github.com/vllm-project/vllm/issues/40926
 """
 import argparse, asyncio, json, os, pathlib, random, re, signal, socket, subprocess, sys, time
 import aiohttp

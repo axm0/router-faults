@@ -17,6 +17,7 @@ This was added after the fake runs, when other jobs on the same computer slowed 
 Version 1 failed on fake servers: rule 3 on both routers, and rule 5 once on SMG. That stands. Version 2 changes one thing: prompts whose client gave up
 still count as work for the server. It is judged by the same rule on fresh runs, with fresh runs of the default and the existing settings next to it.
 Its rule was committed before its runs. For version 2 the computer had six threads reserved for this, for version 1 on fake servers it did not.
+Added after the runs: prompts that hold up the server were run on fake servers only, so a PASS on real vLLM does not cover them.
 A pilot of one run each was done first and is not in the results. It led to one change before any counted run: the gate's patience counted only the
 longest waiting prompt. Two long ones in a row then looked like a hang, two healthy servers were taken out, and 229 of 600 requests failed.
 """

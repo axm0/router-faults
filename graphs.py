@@ -14,7 +14,7 @@ def bare(ax, axis):
 
 def over_time(rows, v="vllm-main"):
     """Failed requests by the second they were sent in, default, best existing setting and gate. The line is the middle run, the band all of them."""
-    arms = (("default", "default settings", BLUE), ("health", "/health_generate check every 5 s", ORANGE), ("on5", "gate", AQUA)); span = range(-5, 41)
+    arms = (("default", "default settings", BLUE), ("health", "/health_generate check every 5 s", ORANGE), ("v2", "gate, version 2", AQUA)); span = range(-5, 41)
     fig, axs = plt.subplots(2, 2, figsize=(10, 6), sharex=True, sharey=True)
     for i, (kind, where) in enumerate((("mit", "fake servers"), ("mitreal", "real vLLM"))):
         for j, fault in enumerate(("hang", "frozen")):
@@ -29,9 +29,9 @@ def over_time(rows, v="vllm-main"):
     for ax in axs[1]: ax.set_xlabel("seconds since the fault began")
     for ax in axs[:, 0]: ax.set_ylabel("failed requests per second")
     fig.legend(*axs[0][0].get_legend_handles_labels(), loc="upper left", bbox_to_anchor=(.06, .945), ncol=3, frameon=False)
-    fig.suptitle("The gate ends the failures after the first seconds of a stuck server", x=.067, y=.985, ha="left", fontsize=13, fontweight="bold")
-    fig.text(.067, .012, f"vLLM router main, round_robin, 20 requests a second. Line: middle of 3 runs, band: lowest to highest run.", color=SOFT, fontsize=8.5)
-    fig.tight_layout(rect=(0, .025, 1, .92)); return fig
+    fig.suptitle("The gate stops the failures from a stuck server", x=.067, y=.985, ha="left", fontsize=13, fontweight="bold")
+    fig.text(.067, .012, f"vLLM router main, round_robin, 20 requests a second. Line: middle of 3 runs, band: lowest to highest run.\nRequests are placed at the time they were sent. Those before 0 were being answered when the server got stuck.", color=SOFT, fontsize=8.5)
+    fig.tight_layout(rect=(0, .045, 1, .92)); return fig
 
 def by_fault(rows):
     """Failed requests for each fault and policy, both routers: a dot for the middle run, a line from the lowest to the highest."""
@@ -54,4 +54,4 @@ def by_fault(rows):
 
 if __name__ == "__main__":
     (HERE / "graphs").mkdir(exist_ok=True)
-    by_fault(load("results.jsonl")).savefig(HERE / "graphs" / "by-fault.png", dpi=150); over_time(load("results-mitigation.jsonl")).savefig(HERE / "graphs" / "over-time.png", dpi=150)
+    by_fault(load("results.jsonl")).savefig(HERE / "graphs" / "by-fault.png", dpi=150); over_time(load("results-mitigation-v2.jsonl") + load("results-mitigation-real.jsonl")).savefig(HERE / "graphs" / "over-time.png", dpi=150)
