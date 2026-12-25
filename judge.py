@@ -21,16 +21,26 @@ Added after the runs: prompts that hold up the server were run on fake servers o
 A pilot of one run each was done first and is not in the results. It led to one change before any counted run: the gate's patience counted only the
 longest waiting prompt. Two long ones in a row then looked like a hang, two healthy servers were taken out, and 229 of 600 requests failed.
 
-"cards" judges version 2 again on real vLLM with a 7 billion parameter model and a graphics card per server (pod.sh, results-cards.jsonl). Written before its runs.
+"cards" judges version 3 on real vLLM with a 7 billion parameter model and a graphics card per server (pod.sh, results-cards.jsonl). Written before its runs.
+Version 2 was planned for this. While trying the scripts out on fake servers it never acted on a hung server at 28 requests a second (210 of 840 failed, the same as without it): every new
+request made it more patient, so it cannot work above about 8,000 bytes of prompts a second for each server. Version 3 counts only what was there
+before a request or before the silence began, see gate.py. Everything else is the same. A first attempt at version 3 counted only what came before the request. On fake servers it took
+healthy ones out that were reading long prompts, so it was changed.
+Version 2 still runs with hang at 70% load, 3 runs, reported and not judged. Version 3 has not been judged on fake servers, only tried.
+The gate runs with its default allowance, about 8,000 bytes of prompt a second. Slower servers are taken out although they work: seen while trying it on real vLLM on a processor. The long prompts are
+random numbers, about one token for each byte, so a card that reads fewer than about 8,000 tokens a second can fail rule 5 for this reason. That would be a true result and is not changed afterwards.
 Rules 1, 2, 4 and 5 are unchanged. What is different:
  3. The 10 ms limit on added delay now counts on real servers too, because nothing else runs on that computer.
  5. Prompts that hold up the server now run on real vLLM, as many words as it reads in 3 seconds. They get 6 runs with and without the gate, not 3. The rule compares the
     worst run with the worst run, so chance alone can fail it. That was known before the runs and the rule stays as it was. The totals over all runs are printed next to it.
  6. New, higher load. The capacity is measured first: the highest rate, going up by a quarter each time, at which nothing fails and the median first token is under 0.5 seconds,
-    without router or gate. At 50 and 70% of it: with hang at most 1% of the requests fail in every run and less than in the best run of the health check setting, traffic again
+    without router or gate, for 35 seconds. At 50 and 70% of it: with hang at most 1% of the requests fail in every run and less than in the best run of the health check setting, traffic again
     within 15 seconds; with no fault the same as rule 3. At 90% only the runs without a fault are judged, because three servers cannot carry 90% of what four can.
     With no fault "no failure" means no more than without the gate.
-Missing runs count as not passed.
+Missing runs count as not passed. If time or money runs short, series are dropped in this order: slow, 90% load, 50% load. Then those points are missing and the whole is not passed.
+Only runs on real servers with the full 30 seconds count, no fake servers and no trial runs. Runs with an error (router not ready, too slow before the fault) are repeated, up to 6 tries.
+Every prompt with added words starts with a random number of its own, so that no arm finds the prompts of the arm before it in the server's cache. The runs before this one did not have that.
+The full list of runs, 210, is POD in matrix.py. CAPACITY and WORDS come from pod.sh measure, once, before the first counted run.
 """
 import collections, json, pathlib, statistics, sys
 HERE = pathlib.Path(__file__).resolve().parent
@@ -71,13 +81,13 @@ def judge(rows, arm="on5", out=print):
 def judge_cards(rows, out=print):
     g = collections.defaultdict(list); ok = True; f = lambda x, k="failed": [r[k] for r in x]
     for r in rows:
-        if "error" not in r: g[r["tag"], r["version"], r["fault"]].append(r)
+        if "error" not in r and r.get("engine", "real") == "real" and r.get("secs", 30) == 30: g[r["tag"], r["version"], r["fault"]].append(r)      # no fake servers, no dry runs
     def span(v): n = [x for x in v if x is not None]; return ("never" if not n else str(n[0]) if len(set(n)) == 1 else f"{min(n)} to {max(n)}") + (" or never" if n and len(n) < len(v) else "")
     def say(good, text):
         nonlocal ok
         if good is not None: ok &= bool(good)
         out(f"{'PASS' if good else 'none' if good is None else 'FAIL'}  {text}")
-    outs = lambda x: sum(e[2] == "out" for r in x for e in r.get("gate_events", [])); mid = lambda x: statistics.median(f(x, "first_fault"))
+    outs = lambda x: sum(e[2] == "out" for r in x for e in r.get("gate_events", [])); mid = lambda x: statistics.median(f(x, "first_fault")); ms = lambda x: span([round(1000 * y) for y in f(x, "first_fault")])
     for v in ("vllm-main", "smg-main"):
         get = lambda tag, fault: g[tag, v, fault]
         def stuck(n, name, tags, fault, most, judged=True):
@@ -90,14 +100,15 @@ def judge_cards(rows, out=print):
             on, base = get(a, fault), get(b, fault)
             if len(on) < runs or len(base) < runs: return say(False, f"{n}. {v}, {name}: runs are missing")
             add = 1000 * (mid(on) - mid(base)); good = not outs(on) and max(f(on)) <= (0 if none_fails else max(f(base))) and (limit is None or add <= limit)
-            say(good, f"{n}. {v}, {name}: taken out {outs(on)} times, failed {span(f(on))}, without the gate {span(f(base))} (all runs {sum(f(on))} and {sum(f(base))}), median first token {add:+.0f} ms")
-        for fault in ("hang", "frozen"): stuck(1, fault, ["pod1-v2", "pod1-default", "pod1-health"] + (["pod1-req3"] if v.startswith("smg") else []), fault, .01)
-        calm(5, "prompts that hold up the server", "pod2-v2-longblock", "pod2-default-longblock", "none", 6); calm(5, "long prompts", "pod2-v2-long", "pod2-default-long", "none")
+            say(good, f"{n}. {v}, {name}: taken out {outs(on)} times, failed {span(f(on))}, without the gate {span(f(base))} (all runs {sum(f(on))} and {sum(f(base))}), median first token {add:+.0f} ms, {ms(on)} with and {ms(base)} without")
+        for fault in ("hang", "frozen"): stuck(1, fault, ["pod1-v3", "pod1-default", "pod1-health"] + (["pod1-req3"] if v.startswith("smg") else []), fault, .01)
+        calm(5, "prompts that hold up the server", "pod2-v3-longblock", "pod2-default-longblock", "none", 6); calm(5, "long prompts", "pod2-v3-long", "pod2-default-long", "none")
         h = get("pod2-health-longblock", "none"); say(None, f"   {v}, prompts that hold up the server, existing health check: failed {span(f(h))} in {len(h)} runs")
+        old = get("pod3-v2-load70", "hang"); say(None, f"   {v}, 70% load, hang, version 2 of the gate: taken out {outs(old)} times, failed {span(f(old))} in {len(old)} runs")
         for load in (50, 70, 90):
-            stuck(6, f"{load}% load, hang", [f"pod3-{a}-load{load}" for a in ("v2", "default", "health")], "hang", .01, load < 90)
-            calm(6, f"{load}% load, no fault", f"pod3-v2-load{load}", f"pod3-default-load{load}", "none", limit=10)
-        calm(3, "no fault", "pod4-v2", "pod4-default", "none", none_fails=True, limit=10); calm(4, "slow", "pod5-v2", "pod5-default", "slow")
+            stuck(6, f"{load}% load, hang", [f"pod3-{a}-load{load}" for a in ("v3", "default", "health")], "hang", .01, load < 90)
+            calm(6, f"{load}% load, no fault", f"pod3-v3-load{load}", f"pod3-default-load{load}", "none", limit=10)
+        calm(3, "no fault", "pod4-v3", "pod4-default", "none", none_fails=True, limit=10); calm(4, "slow", "pod5-v3", "pod5-default", "slow")
         off, base = get("pod4-off", "none"), get("pod4-default", "none")
         if off and base: say(None, f"   {v}, no fault, gate that only passes on: median first token {1000 * (mid(off) - mid(base)):+.0f} ms")
     out("PASS" if ok else "FAIL"); return ok

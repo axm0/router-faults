@@ -4,7 +4,7 @@ python run.py --router smg --bin /path/to/smg --policy round_robin --fault hang
 The binary can also come from SMG_BIN or VLLM_ROUTER_BIN. Anything after -- goes to the router.
 --router direct skips the router and spreads requests evenly, to test the harness itself.
 --engine real uses the vLLM servers that "python real.py start" left running.
---gate 2 puts gate.py (1: its first version) between the router and the servers, --gate off does the same but it never acts.
+--gate 3 puts gate.py (1 and 2: its earlier versions) between the router and the servers, --gate off does the same but it never acts.
 Each fault copies something operators have reported:
   hang     https://github.com/vllm-project/vllm/issues/70054, https://github.com/vllm-project/vllm/issues/41530, https://github.com/sgl-project/sglang/issues/52854
   frozen   https://github.com/vllm-project/vllm/issues/63667
@@ -33,7 +33,7 @@ p.add_argument("--warm", type=float, default=5); p.add_argument("--secs", type=f
 p.add_argument("--after", type=float, default=10); p.add_argument("--boot", type=float, default=0, help="seconds a restarted fake server needs before it listens")
 p.add_argument("--timeout", type=float, default=8, help="client gives up after this many seconds")
 p.add_argument("--sessions", type=int, default=40, help="number of conversations the prompts belong to")
-p.add_argument("--gate", choices=("1", "2", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
+p.add_argument("--gate", choices=("1", "2", "3", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
 p.add_argument("--words", type=int, default=0, help="random numbers added to every prompt, so the server has something new to read")
 p.add_argument("--long-words", type=int, default=6000); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
 p.add_argument("--max-first", type=float, default=0, help="give up before the fault if the median first token already takes longer than this: the computer is too busy")
@@ -48,6 +48,7 @@ if proxy: seen_by_router[0] = f"http://127.0.0.1:{a.port + 5}"
 behind = list(seen_by_router); gates = [a.port + 11 + i for i in range(4)] if a.gate else []
 if a.gate: seen_by_router = [f"http://127.0.0.1:{x}" for x in gates]
 model = "m" if REAL else "fake"; rng = random.Random(a.rep)
+def fresh(): return f"{random.SystemRandom().randrange(10 ** 9):09d} " if REAL else ""      # every arm sends the same prompts, so without this a real server has them in its cache from the run before
 
 if REAL and a.fault not in ("none", "hang", "slow", "cut", "restart", "frozen"): sys.exit("this fault only exists on the fake servers")
 for x in (a.port, *([] if REAL else ports), *gates, a.port + 50):      # never talk to somebody else's server
@@ -67,8 +68,8 @@ async def one(s, rows, phase, i):
     t = time.monotonic(); r = dict(phase=phase, at=t, why="", first=None); sess = rng.randrange(a.sessions)
     base = f"http://127.0.0.1:{a.port}" if a.router != "direct" else seen_by_router[i % 4]
     prompt = f"conversation {sess:04d} " * 20 + f"turn {i}"
-    if a.words: prompt += " " + " ".join(str(rng.randrange(1000)) for _ in range(a.words))
-    if a.long and phase != "probe" and rng.random() < a.long: r["long"] = True; prompt = " ".join(str(rng.randrange(1000)) for _ in range(a.long_words))
+    if a.words: prompt += " " + fresh() + " ".join(str(rng.randrange(1000)) for _ in range(a.words))
+    if a.long and phase != "probe" and rng.random() < a.long: r["long"] = True; prompt = fresh() + " ".join(str(rng.randrange(1000)) for _ in range(a.long_words))
     try:
         async with s.post(base + "/v1/chat/completions", json=dict(model=model, stream=True, max_tokens=20, ignore_eos=True, messages=[dict(role="user", content=prompt)]), timeout=aiohttp.ClientTimeout(total=a.timeout)) as resp:
             text = ""
@@ -110,7 +111,7 @@ async def main():
                 try: await stats(); break
                 except aiohttp.ClientError: await asyncio.sleep(.1)
             if proxy: await proxy.start()
-            if a.gate: gp = subprocess.Popen([sys.executable, str(HERE / "gate.py"), str(gates[0]), *behind], env=dict(os.environ, MODE="off" if a.gate == "off" else "on", VERSION=a.gate if a.gate != "off" else "2"), stdout=log, stderr=log); await asyncio.sleep(1.5)
+            if a.gate: gp = subprocess.Popen([sys.executable, str(HERE / "gate.py"), str(gates[0]), *behind], env=dict(os.environ, MODE="off" if a.gate == "off" else "on", VERSION=a.gate if a.gate != "off" else "3"), stdout=log, stderr=log); await asyncio.sleep(1.5)
             start = [x["served"] for x in await stats()]
             if a.router != "direct": rp = subprocess.Popen(router_cmd(), stdout=log, stderr=log)
             end = time.monotonic() + 90; i = 0      # ready once every server has been given a request

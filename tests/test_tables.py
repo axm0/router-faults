@@ -27,11 +27,11 @@ def cards(**change):
     def add(tag, fault, n=3, **k):
         for v in ("vllm-main", "smg-main"):
             for rep in range(1, n + 1): rows.append(dict(dict(tag=tag, version=v, fault=fault, rep=rep, sent=600, failed=0, first_fault=.05, back_after=1.0, gate_events=[]), **k))
-    for f in ("hang", "frozen"): add("pod1-default", f, failed=150); add("pod1-health", f, failed=50); add("pod1-req3", f, failed=20, back_after=None); add("pod1-v2", f)
-    for n in ("v2", "default"):
+    for f in ("hang", "frozen"): add("pod1-default", f, failed=150); add("pod1-health", f, failed=50); add("pod1-req3", f, failed=20, back_after=None); add("pod1-v3", f)
+    for n in ("v3", "default"):
         add(f"pod2-{n}-longblock", "none", 6, failed=30); add(f"pod2-{n}-long", "none"); add(f"pod4-{n}", "none"); add(f"pod5-{n}", "slow", failed=150)
         for s in (50, 70, 90): add(f"pod3-{n}-load{s}", "none")
-    for s in (50, 70, 90): add(f"pod3-default-load{s}", "hang", failed=150); add(f"pod3-health-load{s}", "hang", failed=50); add(f"pod3-v2-load{s}", "hang", failed=0 if s < 90 else 400)
+    for s in (50, 70, 90): add(f"pod3-default-load{s}", "hang", failed=150); add(f"pod3-health-load{s}", "hang", failed=50); add(f"pod3-v3-load{s}", "hang", failed=0 if s < 90 else 400)
     for (tag, fault), k in change.get("change", {}).items():
         hit = [r for r in rows if (r["tag"], r["fault"]) == (tag, fault)]; assert hit
         hit[0].update(k) if k else rows.remove(hit[0])
@@ -40,7 +40,8 @@ def cards(**change):
 def test_the_rule_for_one_card_per_server():
     assert cards()[0]
     for (tag, fault), k, text in (
-        (("pod1-v2", "hang"), dict(failed=7), "1. "), (("pod1-v2", "frozen"), dict(back_after=None), "2. "), (("pod1-v2", "frozen"), dict(back_after=15.1), "2. "), (("pod1-health", "hang"), dict(failed=0), "1. "),
-        (("pod4-v2", "none"), dict(failed=1), "3. "), (("pod5-v2", "slow"), dict(gate_events=[[1.0, 0, "out"]]), "4. "), (("pod2-v2-longblock", "none"), dict(failed=31), "5. "), (("pod2-v2-long", "none"), None, "missing"),
-        (("pod3-v2-load70", "hang"), dict(failed=7), "6. "), (("pod3-v2-load90", "none"), dict(failed=1), "6. "), (("pod3-v2-load50", "none"), dict(gate_events=[[1.0, 2, "out"]]), "6. ")):
+        (("pod1-v3", "hang"), dict(failed=7), "1. "), (("pod1-v3", "frozen"), dict(back_after=None), "2. "), (("pod1-v3", "frozen"), dict(back_after=15.1), "2. "), (("pod1-health", "hang"), dict(failed=0), "1. "),
+        (("pod4-v3", "none"), dict(failed=1), "3. "), (("pod5-v3", "slow"), dict(gate_events=[[1.0, 0, "out"]]), "4. "), (("pod2-v3-longblock", "none"), dict(failed=31), "5. "), (("pod2-v3-long", "none"), None, "missing"),
+        (("pod3-v3-load70", "hang"), dict(failed=7), "6. "), (("pod3-v3-load90", "none"), dict(failed=1), "6. "), (("pod3-v3-load50", "none"), dict(gate_events=[[1.0, 2, "out"]]), "6. ")):
         good, said = cards(change={(tag, fault): k}); assert not good and text in said, (tag, fault, k, said)
+    for k in (dict(engine="vllm"), dict(secs=10)): good, said = cards(change={("pod1-v3", "hang"): k}); assert not good and "missing" in said      # fake servers and trial runs do not count

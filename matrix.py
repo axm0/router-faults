@@ -7,7 +7,7 @@ python matrix.py table | short
 import collections, json, os, pathlib, queue, subprocess, sys, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3)); PORT = int(os.environ.get("PORT", 9000)); TAGS = os.environ.get("TAGS", "").split()
+OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3)); PORT = int(os.environ.get("PORT", 9000)); TAGS = os.environ.get("TAGS", "").split(); DRY = os.environ.get("DRY", "").split()      # DRY: more options for run.py, only for trying the scripts out
 STOP = time.monotonic() + 60 * float(os.environ.get("MINUTES", 1e6))      # start no new run after this
 TWO = ("round_robin", "cache_aware"); BOOT = os.environ.get("BOOT", "20"); POLICIES = ("round_robin", "power_of_two", "cache_aware"); FAULTS = ("none", "hang", "frozen", "slow", "cut", "error", "restart")
 HEALTH = "--health-check-endpoint /health_generate --health-check-interval-secs 5 --health-check-timeout-secs 3 --health-failure-threshold 2"
@@ -29,14 +29,15 @@ MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o + QUIET, x) for 
 MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800" + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5))]
 # A larger model with a graphics card per server, see pod.sh. CAPACITY and WORDS are measured there before the first counted run.
 CAP, WORDS = float(os.environ.get("CAPACITY", 100)), os.environ.get("WORDS", "6000"); SERIES = os.environ.get("ENGINE", "real")
-A3 = (("default", "", ""), ("health", "", HEALTH), ("v2", "--gate 2", CB5)); A2 = (A3[0], A3[2])
-POD = [(f"pod1-{n}", who, SERIES, ("round_robin",), f, o + QUIET, x) for n, who, o, x in ARMS if n not in ("on", "on5") for f in ("hang", "frozen")]
+A3 = (("default", "", ""), ("health", "", HEALTH), ("v3", "--gate 3", CB5)); A2 = (A3[0], A3[2])
+POD = [(f"pod1-{n}", who, SERIES, ("round_robin",), f, o + QUIET, x) for n, who, o, x in [a for a in ARMS if a[0] in ("default", "health", "req3")] + [("v3", "both", "--gate 3 --after 25", CB5)] for f in ("hang", "frozen")]
 POD += [(f"pod2-{n}-longblock", "both", SERIES, ("round_robin",), "none", f"{o} --long .02 --long-words {WORDS}", x) for n, o, x in A3]
 POD += [(f"pod2-{n}-long", "both", SERIES, ("round_robin",), "none", f"{o} --long .1 --long-words 1800", x) for n, o, x in A2]
 POD += [(f"pod3-{n}-load{s}", "both", SERIES, ("round_robin",), f, f"{o} --words 100 --rate {round(CAP * s / 100)}" + (" --after 25" if f == "hang" and n != "default" else ""), x) for s in (70, 50, 90) for f in ("hang", "none") for n, o, x in A3 if (n, f) != ("health", "none")]
-POD += [(f"pod4-{n}", "both", SERIES, ("round_robin",), "none", o + QUIET, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("v2", "--gate 2", CB5))]
+POD += [("pod3-v2-load70", "both", SERIES, ("round_robin",), "hang", f"--gate 2 --words 100 --rate {round(CAP * .7)} --after 25", CB5)]      # version 2 again, only reported
+POD += [(f"pod4-{n}", "both", SERIES, ("round_robin",), "none", o + QUIET, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("v3", "--gate 3", CB5))]
 POD += [(f"pod5-{n}", "both", SERIES, ("round_robin",), "slow", o + QUIET, x) for n, o, x in A2]
-MORE = {"pod2-default-longblock": 6, "pod2-v2-longblock": 6}      # more than REPS runs
+MORE = {"pod2-default-longblock": 6, "pod2-v3-longblock": 6}      # more than REPS runs
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),
@@ -87,7 +88,7 @@ def run(kind, builds):
             try: r, v, b, e, pol, f, tag, rep, o, x = q.get_nowait()
             except queue.Empty: return
             c = [sys.executable, str(HERE / "run.py"), "--router", r, "--version", v, "--engine", e, "--policy", pol, "--fault", f, "--tag", tag,
-                 "--rep", str(rep), "--port", str(PORT + 100 * n), "--out", OUT, *(["--bin", b] if b else []), *o.split(), *(["--", *x.split()] if x else [])]
+                 "--rep", str(rep), "--port", str(PORT + 100 * n), "--out", OUT, *(["--bin", b] if b else []), *o.split(), *DRY, *(["--", *x.split()] if x else [])]
             z = subprocess.run(c, capture_output=True, text=True)
             if z.returncode: print("FAILED", c, z.stderr[-300:], flush=True)
             if z.returncode and e == "real": print("stopped, a server may be gone", flush=True); return

@@ -12,11 +12,11 @@ def load(name): return [r for r in map(json.loads, open(HERE / name)) if "error"
 def bare(ax, axis):
     ax.spines[["top", "right"]].set_visible(False); ax.grid(axis=axis, color=GRID, linewidth=1); ax.set_axisbelow(True); ax.tick_params(length=0)
 
-def over_time(rows, v="vllm-main"):
+def over_time(rows, v="vllm-main", places=(("mit", "fake servers"), ("mitreal", "real vLLM")), gate=("v2", "version 2")):
     """Failed requests by the second they were sent in, default, best existing setting and gate. The line is the middle run, the band all of them."""
-    arms = (("default", "default settings", BLUE), ("health", "/health_generate check every 5 s", ORANGE), ("v2", "gate, version 2", AQUA)); span = range(-5, 41)
-    fig, axs = plt.subplots(2, 2, figsize=(10, 6), sharex=True, sharey=True)
-    for i, (kind, where) in enumerate((("mit", "fake servers"), ("mitreal", "real vLLM"))):
+    arms = (("default", "default settings", BLUE), ("health", "/health_generate check every 5 s", ORANGE), (gate[0], f"gate, {gate[1]}", AQUA)); span = range(-5, 41)
+    fig, axs = plt.subplots(len(places), 2, figsize=(10, 1.4 + 2.3 * len(places)), sharex=True, sharey=True, squeeze=False)
+    for i, (kind, where) in enumerate(places):
         for j, fault in enumerate(("hang", "frozen")):
             ax = axs[i][j]; bare(ax, "y"); ax.axvspan(0, 30, color="#f3f3f3", zorder=0, linewidth=0); ax.set_title(f"{fault}, {where}", loc="left", fontsize=10.5)
             for n, (arm, label, color) in enumerate(arms):
@@ -26,7 +26,7 @@ def over_time(rows, v="vllm-main"):
                 ax.fill_between(span, [min(y) for y in ys], [max(y) for y in ys], step="post", color=color, alpha=.12, linewidth=0)
                 ax.step(span, [statistics.median(y) for y in ys], where="post", color=color, linewidth=2, label=f"{label}", zorder=3 + n)
     axs[0][0].set_ylim(0, 6.5); axs[0][0].set_xlim(-5, 40); axs[0][0].text(15, 6.0, "one of four servers broken", ha="center", color=SOFT, fontsize=9)
-    for ax in axs[1]: ax.set_xlabel("seconds since the fault began")
+    for ax in axs[-1]: ax.set_xlabel("seconds since the fault began")
     for ax in axs[:, 0]: ax.set_ylabel("failed requests per second")
     fig.legend(*axs[0][0].get_legend_handles_labels(), loc="upper left", bbox_to_anchor=(.06, .945), ncol=3, frameon=False)
     fig.suptitle("The gate stops the failures from a stuck server", x=.067, y=.985, ha="left", fontsize=13, fontweight="bold")

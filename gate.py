@@ -1,7 +1,7 @@
 """A thin proxy between a router and its servers. It takes a stuck server out, moves the waiting requests elsewhere, and lets the server back in.
 
 python gate.py FIRST_PORT http://server1 http://server2 ...    one port per server; the router gets these ports as its servers
-MODE=off passes everything through and never acts, to measure what the extra hop costs. VERSION=1 is the first version, see judge.py.
+MODE=off passes everything through and never acts, to measure what the extra hop costs. VERSION=1 and 2 are earlier versions, see judge.py.
 
 A server is taken out when all of this is true:
   - COUNT streaming requests (3) have waited for their first token longer than the patience,
@@ -11,12 +11,15 @@ A server is taken out when all of this is true:
 Patience is WAIT seconds (2) plus PER_KB seconds (0.125) for every 1000 bytes in all the requests waiting there, because long prompts are
 honestly slow and may be read one after another. Version 2 also counts requests whose client gave up without a token, until the next first
 token, because the server may still be reading them. That allows for a server that reads about 2,000 tokens a second.
+Version 3 counts only what was there before the request came or before the server went silent: a prompt that came later than both cannot be what
+the server is busy with. In version 2 every new request made all others more patient, so when more than about 8,000 bytes a second arrived at a
+stuck server (1 / PER_KB), it was never taken out.
 Requests that got no token yet are answered with 503, so the router tries them on another server. Nothing was sent to the client, so
 nothing is sent twice. While a server is out it answers 503 at once, except to one request every RETRY seconds (5). If that one gets a token,
 the server is back in. Requests without "stream" are passed on but not judged: they show nothing until they are finished.
 GET /gate on any port lists what happened. The idea is old, load balancers call it outlier detection. New here is judging by first tokens.
 """
-import asyncio, json, os, sys, time
+import asyncio, bisect, itertools, json, os, sys, time
 import aiohttp
 from aiohttp import web
 
@@ -26,13 +29,21 @@ ANSWERS = ("/completions", "/messages", "/responses", "/generate")      # a rout
 class Server:
     def __init__(self, url):
         self.url, self.waiting, self.out, self.retry_at, self.probe = url, {}, False, 0.0, None      # waiting: request -> (since, bytes, event that ends it)
-        self.last_token = float("-inf"); self.left = 0      # left: bytes of requests that went away without a token
+        self.last_token = float("-inf"); self.left, self.quit = 0, []      # left: bytes of requests that went away without a token. quit: the same as (since, bytes), for version 3
 
 class Gate:
-    def __init__(self, urls, on=True, wait=2.0, per_kb=0.125, count=3, retry=5.0, version=2, clock=time.monotonic):
+    def __init__(self, urls, on=True, wait=2.0, per_kb=0.125, count=3, retry=5.0, version=3, clock=time.monotonic):
         self.servers = [Server(u) for u in urls]; self.on, self.wait, self.per_kb, self.count, self.retry, self.clock = on, wait, per_kb, count, retry, clock
         self.events, self.version = [], version
     def note(self, s, what): self.events.append(dict(at=self.clock(), server=self.servers.index(s), what=what))
+    def late(self, s, now):
+        """The requests that waited too long, and the longest time any of them was allowed."""
+        if self.version < 3: limit = self.patience(s); return [k for k, (t, _, _) in s.waiting.items() if now - t > limit], limit
+        came = sorted([*s.quit, *((t, n) for t, n, _ in s.waiting.values())]); times = [t for t, _ in came]; total = [0, *itertools.accumulate(n for _, n in came)]; late, most = [], self.wait
+        for k, (t, _, _) in s.waiting.items():
+            limit = self.wait + self.per_kb * total[bisect.bisect_right(times, max(t, s.last_token))] / 1000
+            if min(now - t, now - s.last_token) > limit: late.append(k); most = max(most, limit)
+        return late, most
     def patience(self, s): return self.wait + self.per_kb * (s.left + sum(n for _, n, _ in s.waiting.values())) / 1000
 
     def admit(self, s, key, size):
@@ -44,25 +55,25 @@ class Gate:
         s.waiting[key] = (now, size, asyncio.Event()); return s.waiting[key][2]
     def token(self, s, key):
         """The server sent something for this request."""
-        s.last_token = self.clock(); s.waiting.pop(key, None); s.left = 0
+        w = s.waiting.pop(key, None); s.last_token = self.clock(); s.left = 0; s.quit = [x for x in s.quit if w and x[0] > w[0]]
         if s.out: s.out, s.probe = False, None; self.note(s, "in")
     def gone(self, s, key):
         """The request ended, for whatever reason."""
         w = s.waiting.pop(key, None)
-        if w and self.version > 1 and not s.out: s.left += w[1]
+        if w and self.version > 1 and not s.out: s.left += w[1]; s.quit.append(w[:2])
         if s.probe == key: s.probe = None; s.retry_at = self.clock() + self.retry
     def check(self):
         now = self.clock()
         if not self.on: return
         for s in self.servers:
-            limit = self.patience(s); late = [k for k, (t, _, _) in s.waiting.items() if now - t > limit]
+            late, limit = self.late(s, now)
             if s.out:
                 if s.probe in late: s.waiting[s.probe][2].set()
                 continue
             if len(late) < self.count or now - s.last_token <= limit: continue
             if not any(p.last_token > now - limit for p in self.servers if p is not s and not p.out): continue
             if 2 * (sum(p.out for p in self.servers) + 1) > len(self.servers): continue
-            s.out, s.retry_at, s.left = True, now + self.retry, 0; self.note(s, "out")
+            s.out, s.retry_at, s.left, s.quit = True, now + self.retry, 0, []; self.note(s, "out")
             for _, _, end in s.waiting.values(): end.set()
 
 def no(why): return web.json_response(dict(error=dict(message=why, type="ServiceUnavailable", code=503)), status=503)
@@ -122,6 +133,6 @@ async def start(gate, first_port):
 
 async def main():
     env = os.environ.get
-    gate = Gate(sys.argv[2:], env("MODE", "on") != "off", float(env("WAIT", 2)), float(env("PER_KB", .125)), int(env("COUNT", 3)), float(env("RETRY", 5)), int(env("VERSION", 2)))
+    gate = Gate(sys.argv[2:], env("MODE", "on") != "off", float(env("WAIT", 2)), float(env("PER_KB", .125)), int(env("COUNT", 3)), float(env("RETRY", 5)), int(env("VERSION", 3)))
     await start(gate, int(sys.argv[1])); await asyncio.Event().wait()
 if __name__ == "__main__": asyncio.run(main())

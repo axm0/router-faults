@@ -1,5 +1,5 @@
 """Real vLLM servers, for run.py --engine real and affinity.py. They run on the CPU, with GPU=1 all four share one
-graphics card, with CARDS=1 each has a card of its own.
+graphics card, with CARDS=0,1,2,3 each has the card of that number.
 
 python real.py start [scaleout]   four servers on ports 9601 to 9604, returns when each has answered a request
 python real.py stop
@@ -11,7 +11,7 @@ MAX_LEN, TEMPLATE (a chat template, or "own" for the model's) and EAGER= (vLLM's
 import asyncio, json, os, pathlib, re, signal, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent; DIR = pathlib.Path(os.environ.get("REAL_DIR", HERE / "logs" / "real"))
-PORTS = [9601, 9602, 9603, 9604]; CPUS = os.environ.get("CPUS", "0-5"); CARDS = bool(os.environ.get("CARDS")); GPU = CARDS or bool(os.environ.get("GPU"))
+PORTS = [9601, 9602, 9603, 9604]; CPUS = os.environ.get("CPUS", "0-5"); CARDS = [x for x in os.environ.get("CARDS", "").split(",") if x]; GPU = bool(CARDS or os.environ.get("GPU"))
 ENV = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", RAYON_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false",
            HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1", VLLM_CPU_KVCACHE_SPACE="2", VLLM_CPU_OMP_THREADS_BIND="nobind")
 if GPU: ENV.pop("CUDA_VISIBLE_DEVICES")
@@ -38,9 +38,9 @@ class Server:
              "--dtype", "bfloat16", "--max-model-len", os.environ.get("MAX_LEN", "8192"), *(["--enforce-eager"] if os.environ.get("EAGER", "1") else []), "--enable-log-requests", "--enable-auto-tool-choice", "--tool-call-parser", "hermes",
              *(["--chat-template", template] if template != "own" else []), *(["--enable-scale-out"] if scaleout else []), *(["--gpu-memory-utilization", share] if GPU else [])]
         DIR.mkdir(parents=True, exist_ok=True)
-        p = subprocess.Popen(c, stdout=open(self.log, "a"), stderr=subprocess.STDOUT, env=dict(ENV, CUDA_VISIBLE_DEVICES=str(PORTS.index(self.port))) if CARDS else ENV, start_new_session=True)
+        p = subprocess.Popen(c, stdout=open(self.log, "a"), stderr=subprocess.STDOUT, env=dict(ENV, CUDA_VISIBLE_DEVICES=CARDS[PORTS.index(self.port)]) if CARDS else ENV, start_new_session=True)
         self.pidfile.write_text(f"{p.pid} {'scaleout' if scaleout else 'stock'}")
-    def ready(self, secs=240):
+    def ready(self, secs=600 if CARDS else 240):
         end = time.monotonic() + secs
         while time.monotonic() < end:
             if call(self.port, "/health", timeout=2)[0] == 200 and call(self.port, "/v1/completions", dict(model="m", prompt="hello " * 300, max_tokens=4), 90)[0] == 200: return

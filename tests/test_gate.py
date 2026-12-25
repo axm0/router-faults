@@ -5,9 +5,12 @@ import counting, gate as g
 from test_worker import CHAT, get, post
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+@pytest.fixture(params=(2, 3), autouse=True)
+def version(request): World.version = request.param; return request.param
+
 class World:
     """Four servers. Everybody but the first keeps sending tokens."""
-    def __init__(self, n=4, **k): self.now = 100.0; self.g = g.Gate(["x"] * n, clock=lambda: self.now, **k); self.s = self.g.servers; self.n = 0
+    def __init__(self, n=4, **k): self.now = 100.0; self.g = g.Gate(["x"] * n, clock=lambda: self.now, **dict(dict(version=self.version), **k)); self.s = self.g.servers; self.n = 0
     def ask(self, s, size=100): self.n += 1; return self.n, self.g.admit(s, self.n, size)
     def run(self, secs, alive=(1, 2, 3)):
         for _ in range(round(secs * 10)):
@@ -42,10 +45,30 @@ def test_two_long_prompts_get_the_time_of_both():
     w.run(.4); assert w.what() == [(0, "out")]
 
 def test_a_prompt_whose_client_left_may_still_be_read():
-    for version, out in ((2, []), (1, [(0, "out")])):
+    for version, out in ((3, []), (2, []), (1, [(0, "out")])):
         w = World(version=version); k, _ = w.ask(w.s[0], 24000); [w.ask(w.s[0], 0) for _ in range(4)]; w.run(1); w.g.gone(w.s[0], k); w.run(3.9); assert w.what() == out
     w = World(); k, _ = w.ask(w.s[0], 24000); w.g.gone(w.s[0], k); k, _ = w.ask(w.s[0], 0); w.g.token(w.s[0], k)      # a first token: that prompt is done
     w.now += 10; [w.ask(w.s[0], 0) for _ in range(3)]; w.run(2.2); assert w.what() == [(0, "out")]
+
+def test_busy_traffic_does_not_hide_a_stuck_server():
+    for version, out in ((3, [(0, "out")]), (2, [])):      # 20 requests of 1,000 bytes a second for one server
+        w = World(version=version)
+        for _ in range(60): w.ask(w.s[0], 1000); w.run(.1) if _ % 2 else None
+        assert w.what() == out, version
+
+def test_a_prompt_behind_two_long_ones_waits_for_both_and_one_before_them_does_not():
+    w = World(version=3); [w.ask(w.s[0], 0) for _ in range(3)]; w.now += .1; [w.ask(w.s[0], 24000) for _ in range(2)]; w.run(2.3); assert w.what() == [(0, "out")]
+    w = World(version=3); keys = [w.ask(w.s[0], 24000)[0]]; w.now += .1; keys.append(w.ask(w.s[0], 24000)[0]); w.now += .1; [w.ask(w.s[0], 0) for _ in range(3)]
+    w.run(1); w.g.gone(w.s[0], keys[1]); w.run(1); w.g.token(w.s[0], keys[0]); w.run(4.7); assert not w.what()      # the second was given up but came after the first, so it is still ahead of the others
+    w.run(.6); assert w.what() == [(0, "out")]
+
+def test_a_long_prompt_that_was_there_when_the_silence_began_may_be_read_first():
+    for before, secs in ((True, 4.9), (False, 1.9)):      # the long one came after three short ones, before or after the last token
+        w = World(version=3); [w.ask(w.s[0], 0) for _ in range(3)]; w.run(1, alive=(0, 1, 2, 3))
+        if before: w.ask(w.s[0], 24000); w.run(.1, alive=(0, 1, 2, 3))
+        else: w.run(.1); w.ask(w.s[0], 24000)
+        w.run(secs - (0 if before else .1)); assert not w.what()
+        w.run(.3); assert w.what() == [(0, "out")], before
 
 def test_one_probe_brings_it_back():
     w = World(); [w.ask(w.s[0]) for _ in range(3)]; w.run(2.2); [w.g.gone(w.s[0], k) for k in (1, 2, 3)]
@@ -63,9 +86,9 @@ def test_off_never_acts():
     w = World(on=False); [w.ask(w.s[0]) for _ in range(9)]; w.run(30); assert not w.what()
 
 @pytest.mark.parametrize("fault", ["hang", "frozen"])
-def test_the_real_program(fault):
+def test_the_real_program(fault, version):
     base = 12500 if fault == "hang" else 12600; ps = [subprocess.Popen([sys.executable, str(ROOT / "worker.py"), str(base + i), "vllm"]) for i in range(4)]
-    ps.append(subprocess.Popen([sys.executable, str(ROOT / "gate.py"), str(base + 10), *[f"http://127.0.0.1:{base + i}" for i in range(4)]], env=dict(os.environ, WAIT="1", RETRY="2")))
+    ps.append(subprocess.Popen([sys.executable, str(ROOT / "gate.py"), str(base + 10), *[f"http://127.0.0.1:{base + i}" for i in range(4)]], env=dict(os.environ, WAIT="1", RETRY="2", VERSION=str(version))))
     async def go():
         async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0)) as s:
             url = [f"http://127.0.0.1:{base + 10 + i}" for i in range(4)]; one = lambda i: post(s, url[i] + "/v1/chat/completions", CHAT, 6)
