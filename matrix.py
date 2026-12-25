@@ -22,9 +22,11 @@ MIT += [(f"mit-{n}", "both", "vllm", ("round_robin",), f, o, x) for n, o, x in (
 MIT += [(f"mit-{n}-{l}", "both", "vllm", ("round_robin",), "none", f"{o} {lo}", x) for l, lo in LONG for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
 MIT += [(f"mit-{n}", "both", "vllm", ("cache_aware",), f, o, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("hang", "frozen")]
 MIT += [(f"mit-{n}-rate2", "both", "vllm", ("round_robin",), "hang", o + " --rate 2", x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
-MIT += [(f"mitreal-{n}", who, "real", ("round_robin",), f, o, x) for n, who, o, x in ARMS if n != "on" for f in ("hang", "frozen")]
-MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("none", "slow")]
-MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800", x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
+# On real servers a run is given up and repeated if the first token takes over 0.3 seconds before the fault: then the computer is too busy.
+QUIET = " --max-first .3"
+MIT += [(f"mitreal-{n}", who, "real", ("round_robin",), f, o + QUIET, x) for n, who, o, x in ARMS if n != "on" for f in ("hang", "frozen")]
+MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("none", "slow")]
+MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800" + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),

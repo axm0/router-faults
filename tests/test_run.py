@@ -20,6 +20,10 @@ def test_each_fault(n, fault, lost, why):
     if fault == "frozen": assert set(r["health"]) == {"timeout"}
     if fault == "restart": assert set(r["health"]) == {"refused"}
 
+def test_a_computer_that_is_too_busy_is_noticed():
+    assert "too slow before the fault" in go(12800, "--fault", "hang", "--max-first", "0.001")["error"]
+    assert go(12800, "--fault", "hang", "--max-first", "1")["failed"] == 25
+
 def test_a_used_port_is_refused():
     import socket
     with socket.socket() as s:

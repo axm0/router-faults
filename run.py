@@ -28,6 +28,7 @@ p.add_argument("--timeout", type=float, default=8, help="client gives up after t
 p.add_argument("--sessions", type=int, default=40, help="number of conversations the prompts belong to")
 p.add_argument("--gate", choices=("on", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
 p.add_argument("--long-words", type=int, default=6000); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
+p.add_argument("--max-first", type=float, default=0, help="give up before the fault if the median first token already takes longer than this: the computer is too busy")
 p.add_argument("--tag", default=""); p.add_argument("--rep", type=int, default=0)
 p.add_argument("--out", default="", help="append the result to this file"); p.add_argument("--logs", default="logs")
 argv = sys.argv[1:]; cut = argv.index("--") if "--" in argv else len(argv)
@@ -117,6 +118,8 @@ async def main():
                     tasks.append(asyncio.create_task(one(s, rows, phase, i))); i += 1; n += 1
                 return tasks
             early = await send("before", a.warm); before = await stats(); t_on = time.monotonic()
+            usual = counting.middle(r["first"] for r in rows)
+            if a.max_first and (usual is None or usual > a.max_first): await asyncio.gather(*early); res["error"] = f"too slow before the fault: {usual}"; return res
             if proxy: proxy.cut = True
             elif REAL and a.fault == "hang": procs[0].signal(signal.SIGSTOP, "engine")
             elif REAL and a.fault == "slow": slowing = asyncio.create_task(procs[0].slow())
