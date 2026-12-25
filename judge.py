@@ -1,6 +1,6 @@
 """Does the gate (gate.py) pass? The rule was written and committed before the runs it judges. Prints every number and PASS or FAIL.
 
-python judge.py 1|2
+python judge.py 1|2|cards
 
 Judged is one version of the gate ("on5" in the results is version 1, "v2" is version 2), with the router's own circuit breaker set to try again after 5 seconds. Both routers, main builds,
 round_robin, 600 requests at 20 a second, 3 runs of everything, on fake servers and on real vLLM.
@@ -20,6 +20,17 @@ Its rule was committed before its runs. For version 2 the computer had six threa
 Added after the runs: prompts that hold up the server were run on fake servers only, so a PASS on real vLLM does not cover them.
 A pilot of one run each was done first and is not in the results. It led to one change before any counted run: the gate's patience counted only the
 longest waiting prompt. Two long ones in a row then looked like a hang, two healthy servers were taken out, and 229 of 600 requests failed.
+
+"cards" judges version 2 again on real vLLM with a 7 billion parameter model and a graphics card per server (pod.sh, results-cards.jsonl). Written before its runs.
+Rules 1, 2, 4 and 5 are unchanged. What is different:
+ 3. The 10 ms limit on added delay now counts on real servers too, because nothing else runs on that computer.
+ 5. Prompts that hold up the server now run on real vLLM, as many words as it reads in 3 seconds. They get 6 runs with and without the gate, not 3. The rule compares the
+    worst run with the worst run, so chance alone can fail it. That was known before the runs and the rule stays as it was. The totals over all runs are printed next to it.
+ 6. New, higher load. The capacity is measured first: the highest rate, going up by a quarter each time, at which nothing fails and the median first token is under 0.5 seconds,
+    without router or gate. At 50 and 70% of it: with hang at most 1% of the requests fail in every run and less than in the best run of the health check setting, traffic again
+    within 15 seconds; with no fault the same as rule 3. At 90% only the runs without a fault are judged, because three servers cannot carry 90% of what four can.
+    With no fault "no failure" means no more than without the gate.
+Missing runs count as not passed.
 """
 import collections, json, pathlib, statistics, sys
 HERE = pathlib.Path(__file__).resolve().parent
@@ -57,6 +68,42 @@ def judge(rows, arm="on5", out=print):
                 if on and base: say(None, f"   {where}, {arm[1:] or pol}, {fault}: failed {span([r['failed'] for r in on])}, without {span([r['failed'] for r in base])}, over 1 s {span([r['over_1s'] for r in on])}, without {span([r['over_1s'] for r in base])}")
     out("PASS" if ok else "FAIL"); return ok
 
+def judge_cards(rows, out=print):
+    g = collections.defaultdict(list); ok = True; f = lambda x, k="failed": [r[k] for r in x]
+    for r in rows:
+        if "error" not in r: g[r["tag"], r["version"], r["fault"]].append(r)
+    def span(v): n = [x for x in v if x is not None]; return ("never" if not n else str(n[0]) if len(set(n)) == 1 else f"{min(n)} to {max(n)}") + (" or never" if n and len(n) < len(v) else "")
+    def say(good, text):
+        nonlocal ok
+        if good is not None: ok &= bool(good)
+        out(f"{'PASS' if good else 'none' if good is None else 'FAIL'}  {text}")
+    outs = lambda x: sum(e[2] == "out" for r in x for e in r.get("gate_events", [])); mid = lambda x: statistics.median(f(x, "first_fault"))
+    for v in ("vllm-main", "smg-main"):
+        get = lambda tag, fault: g[tag, v, fault]
+        def stuck(n, name, tags, fault, most, judged=True):
+            on, base, *best = [get(t, fault) for t in tags]
+            if any(len(x) < 3 for x in (on, base, *best)): return say(False if judged else None, f"{n}. {v}, {name}: runs are missing")
+            good = all(r["failed"] <= most * r["sent"] for r in on) and max(f(on)) < min(min(f(x)) for x in best)
+            say(good if judged else None, f"{n}. {v}, {name}: failed {span(f(on))} of {span(f(on, 'sent'))}, default {span(f(base))}, existing settings " + " and ".join(span(f(x)) for x in best))
+            back = f(on, "back_after"); say(all(x is not None and x <= 15 for x in back) if judged else None, f"{n if n == 6 else 2}. {v}, {name}: traffic again after {span(back)} s, existing settings " + " and ".join(span(f(x, "back_after")) for x in best))
+        def calm(n, name, a, b, fault, runs=3, none_fails=False, limit=None):
+            on, base = get(a, fault), get(b, fault)
+            if len(on) < runs or len(base) < runs: return say(False, f"{n}. {v}, {name}: runs are missing")
+            add = 1000 * (mid(on) - mid(base)); good = not outs(on) and max(f(on)) <= (0 if none_fails else max(f(base))) and (limit is None or add <= limit)
+            say(good, f"{n}. {v}, {name}: taken out {outs(on)} times, failed {span(f(on))}, without the gate {span(f(base))} (all runs {sum(f(on))} and {sum(f(base))}), median first token {add:+.0f} ms")
+        for fault in ("hang", "frozen"): stuck(1, fault, ["pod1-v2", "pod1-default", "pod1-health"] + (["pod1-req3"] if v.startswith("smg") else []), fault, .01)
+        calm(5, "prompts that hold up the server", "pod2-v2-longblock", "pod2-default-longblock", "none", 6); calm(5, "long prompts", "pod2-v2-long", "pod2-default-long", "none")
+        h = get("pod2-health-longblock", "none"); say(None, f"   {v}, prompts that hold up the server, existing health check: failed {span(f(h))} in {len(h)} runs")
+        for load in (50, 70, 90):
+            stuck(6, f"{load}% load, hang", [f"pod3-{a}-load{load}" for a in ("v2", "default", "health")], "hang", .01, load < 90)
+            calm(6, f"{load}% load, no fault", f"pod3-v2-load{load}", f"pod3-default-load{load}", "none", limit=10)
+        calm(3, "no fault", "pod4-v2", "pod4-default", "none", none_fails=True, limit=10); calm(4, "slow", "pod5-v2", "pod5-default", "slow")
+        off, base = get("pod4-off", "none"), get("pod4-default", "none")
+        if off and base: say(None, f"   {v}, no fault, gate that only passes on: median first token {1000 * (mid(off) - mid(base)):+.0f} ms")
+    out("PASS" if ok else "FAIL"); return ok
+
 FILES = {"1": ("on5", ("results-mitigation.jsonl", "results-mitigation-real.jsonl")), "2": ("v2", ("results-mitigation-v2.jsonl", "results-mitigation-real.jsonl"))}
 def load(version): return [json.loads(l) for f in FILES[version][1] if (HERE / f).exists() for l in open(HERE / f)]
-if __name__ == "__main__": sys.exit(not judge(load(sys.argv[1]), FILES[sys.argv[1]][0]))
+if __name__ == "__main__":
+    if sys.argv[1] == "cards": sys.exit(not judge_cards([json.loads(l) for l in open(HERE / "results-cards.jsonl")]))
+    sys.exit(not judge(load(sys.argv[1]), FILES[sys.argv[1]][0]))

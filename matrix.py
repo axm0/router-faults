@@ -27,6 +27,16 @@ QUIET = " --max-first .3"
 MIT += [(f"mitreal-{n}", who, "real", ("round_robin",), f, o + QUIET, x) for n, who, o, x in ARMS if n != "on" for f in ("hang", "frozen")]
 MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5)) for f in ("none", "slow")]
 MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800" + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5))]
+# A larger model with a graphics card per server, see pod.sh. CAPACITY and WORDS are measured there before the first counted run.
+CAP, WORDS = float(os.environ.get("CAPACITY", 100)), os.environ.get("WORDS", "6000"); SERIES = os.environ.get("ENGINE", "real")
+A3 = (("default", "", ""), ("health", "", HEALTH), ("v2", "--gate 2", CB5)); A2 = (A3[0], A3[2])
+POD = [(f"pod1-{n}", who, SERIES, ("round_robin",), f, o + QUIET, x) for n, who, o, x in ARMS if n not in ("on", "on5") for f in ("hang", "frozen")]
+POD += [(f"pod2-{n}-longblock", "both", SERIES, ("round_robin",), "none", f"{o} --long .02 --long-words {WORDS}", x) for n, o, x in A3]
+POD += [(f"pod2-{n}-long", "both", SERIES, ("round_robin",), "none", f"{o} --long .1 --long-words 1800", x) for n, o, x in A2]
+POD += [(f"pod3-{n}-load{s}", "both", SERIES, ("round_robin",), f, f"{o} --words 100 --rate {round(CAP * s / 100)}" + (" --after 25" if f == "hang" and n != "default" else ""), x) for s in (70, 50, 90) for f in ("hang", "none") for n, o, x in A3 if (n, f) != ("health", "none")]
+POD += [(f"pod4-{n}", "both", SERIES, ("round_robin",), "none", o + QUIET, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("v2", "--gate 2", CB5))]
+POD += [(f"pod5-{n}", "both", SERIES, ("round_robin",), "slow", o + QUIET, x) for n, o, x in A2]
+MORE = {"pod2-default-longblock": 6, "pod2-v2-longblock": 6}      # more than REPS runs
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),
@@ -53,7 +63,7 @@ CHECKS = [
     *[(kind + where, "vllm", eng, TWO, f, rate + (f" --after 60 --boot {BOOT}" if f == "restart" else ""), "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm")) for f in ("none", "hang", "frozen", "slow", "restart")],
     *[(kind + where, "both", eng, TWO, "cut", rate, "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm"))],
     *[(tag, "vllm", eng, ("cache_aware",), f, "", "") for tag, eng in (("real-gpu-scaleout", "real"), ("twin-gpu-scaleout", "vllm-scaleout")) for f in ("none", "hang", "frozen")],
-    *MIT,
+    *MIT, *POD,
     ("cb3", "both", "vllm", ("round_robin",), "cut", "", "--cb-failure-threshold 3"),
 ]
 def key(r): return tuple(r[k] for k in ("version", "engine", "policy", "fault", "tag", "rep"))
@@ -61,12 +71,13 @@ def load(): return [json.loads(l) for l in open(OUT)] if os.path.exists(OUT) els
 
 def run(kind, builds):
     todo = []
-    for rep in range(1, REPS + 1):
+    for rep in range(1, max(REPS, *MORE.values()) + 1 if REPS > 1 else 2):
         if kind == "run":
+            if rep > REPS: break
             todo.append(("direct", "", "", "vllm", "round_robin", "none", "", rep, "", ""))
             todo += [(r, v, b, "vllm", pol, f, "", rep, "", "") for f in FAULTS for pol in POLICIES for v, r, b in builds]
         else:
-            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS or tag.split("-")[0] + "*" in TAGS if TAGS else not tag.startswith(("real", "twin", "mit"))) for pol in pols for v, r, b in builds if who in ("both", r)]
+            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS or tag.split("-")[0] + "*" in TAGS if TAGS else not tag.startswith(("real", "twin", "mit", "pod"))) and rep <= MORE.get(tag, REPS) for pol in pols for v, r, b in builds if who in ("both", r)]
     done = {key(r) for r in load() if "error" not in r}
     todo = [t for t in todo if (t[1], t[3], t[4], t[5], t[6], t[7]) not in done]; q = queue.Queue(); [q.put(t) for t in todo]
     print(len(todo), "runs to do", flush=True)
@@ -79,6 +90,7 @@ def run(kind, builds):
                  "--rep", str(rep), "--port", str(PORT + 100 * n), "--out", OUT, *(["--bin", b] if b else []), *o.split(), *(["--", *x.split()] if x else [])]
             z = subprocess.run(c, capture_output=True, text=True)
             if z.returncode: print("FAILED", c, z.stderr[-300:], flush=True)
+            if z.returncode and e == "real": print("stopped, a server may be gone", flush=True); return
     lanes = [threading.Thread(target=lane, args=(n,)) for n in range(1, JOBS + 1)]; [t.start() for t in lanes]; [t.join() for t in lanes]
 
 def span(v):

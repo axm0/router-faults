@@ -1,15 +1,17 @@
-"""Real vLLM servers, for run.py --engine real and affinity.py. They run on the CPU, or with GPU=1 all four share one graphics card.
+"""Real vLLM servers, for run.py --engine real and affinity.py. They run on the CPU, with GPU=1 all four share one
+graphics card, with CARDS=1 each has a card of its own.
 
 python real.py start [scaleout]   four servers on ports 9601 to 9604, returns when each has answered a request
 python real.py stop
 python real.py probe              what one server answers when healthy, with its engine or worker stopped, or its engine killed
 python real.py table [file]       results-affinity.jsonl as a table, lowest to highest run
-Needs VLLM=/path/to/vllm (0.32 or later) and MODEL=/path/to/a small chat model. CPUS=0-5 limits which cores are used.
+Needs VLLM=/path/to/vllm (0.32 or later) and MODEL=/path/to/a small chat model. CPUS=0-5 limits which cores are used, CPUS= does not.
+MAX_LEN, TEMPLATE (a chat template, or "own" for the model's) and EAGER= (vLLM's default, compiled graphs) are for larger models.
 """
 import asyncio, json, os, pathlib, re, signal, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent; DIR = pathlib.Path(os.environ.get("REAL_DIR", HERE / "logs" / "real"))
-PORTS = [9601, 9602, 9603, 9604]; CPUS = os.environ.get("CPUS", "0-5"); GPU = bool(os.environ.get("GPU"))
+PORTS = [9601, 9602, 9603, 9604]; CPUS = os.environ.get("CPUS", "0-5"); CARDS = bool(os.environ.get("CARDS")); GPU = CARDS or bool(os.environ.get("GPU"))
 ENV = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", RAYON_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false",
            HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1", VLLM_CPU_KVCACHE_SPACE="2", VLLM_CPU_OMP_THREADS_BIND="nobind")
 if GPU: ENV.pop("CUDA_VISIBLE_DEVICES")
@@ -24,18 +26,19 @@ def call(port, path, body=None, timeout=60):
 
 class Server:
     """One vLLM server: a web process, an engine process and a worker process, in a process group of their own."""
-    def __init__(self, port): self.port, self.log, self.pidfile = port, DIR / f"{port}.log", DIR / f"{port}.pid"
+    def __init__(self, port): self.port, self.log, self.pidfile = port, DIR / f"{port}.log", DIR / f"{port}.pid"; self.read, self.served, self.asked = 0, 0, {}
     @property
     def pid(self): return int(self.pidfile.read_text().split()[0])
     @property
     def scaleout(self): return "scaleout" in self.pidfile.read_text()
     def start(self, scaleout=None):
         if scaleout is None: scaleout = self.scaleout
-        c = ["taskset", "-c", CPUS, os.environ["VLLM"], "serve", os.environ["MODEL"], "--served-model-name", "m", "--host", "127.0.0.1", "--port", str(self.port),
-             "--dtype", "bfloat16", "--max-model-len", "8192", "--enforce-eager", "--enable-log-requests", "--enable-auto-tool-choice", "--tool-call-parser", "hermes",
-             "--chat-template", str(HERE / "tools.jinja"), *(["--enable-scale-out"] if scaleout else []), *(["--gpu-memory-utilization", os.environ.get("GPU_SHARE", "0.2")] if GPU else [])]
+        template = os.environ.get("TEMPLATE", str(HERE / "tools.jinja")); share = os.environ.get("GPU_SHARE", "0.9" if CARDS else "0.2")
+        c = [*(["taskset", "-c", CPUS] if CPUS else []), os.environ["VLLM"], "serve", os.environ["MODEL"], "--served-model-name", "m", "--host", "127.0.0.1", "--port", str(self.port),
+             "--dtype", "bfloat16", "--max-model-len", os.environ.get("MAX_LEN", "8192"), *(["--enforce-eager"] if os.environ.get("EAGER", "1") else []), "--enable-log-requests", "--enable-auto-tool-choice", "--tool-call-parser", "hermes",
+             *(["--chat-template", template] if template != "own" else []), *(["--enable-scale-out"] if scaleout else []), *(["--gpu-memory-utilization", share] if GPU else [])]
         DIR.mkdir(parents=True, exist_ok=True)
-        p = subprocess.Popen(c, stdout=open(self.log, "a"), stderr=subprocess.STDOUT, env=ENV, start_new_session=True)
+        p = subprocess.Popen(c, stdout=open(self.log, "a"), stderr=subprocess.STDOUT, env=dict(ENV, CUDA_VISIBLE_DEVICES=str(PORTS.index(self.port))) if CARDS else ENV, start_new_session=True)
         self.pidfile.write_text(f"{p.pid} {'scaleout' if scaleout else 'stock'}")
     def ready(self, secs=240):
         end = time.monotonic() + secs
@@ -60,10 +63,11 @@ class Server:
         pid = self.child("VLLM::EngineCore")
         while True: os.kill(pid, signal.SIGSTOP); await asyncio.sleep(stop); os.kill(pid, signal.SIGCONT); await asyncio.sleep(run)
     def stats(self):
-        """Same shape as the fake server's /stats, read from the server's own log."""
-        t = self.log.read_text(errors="replace"); asked = {}
-        for k in re.findall(r'"((?:GET|POST) \S+) HTTP/', t): asked[k] = asked.get(k, 0) + 1
-        return dict(served=len(re.findall(r"Received request (?:chat)?cmpl-", t)), asked=asked)
+        """Same shape as the fake server's /stats, read from the server's own log. Each call reads only what is new, up to the last whole line."""
+        with open(self.log, "rb") as f: f.seek(self.read); new = f.read()
+        new = new[:new.rfind(b"\n") + 1]; self.read += len(new); t = new.decode(errors="replace")
+        for k in re.findall(r'"((?:GET|POST) \S+) HTTP/', t): self.asked[k] = self.asked.get(k, 0) + 1
+        self.served += len(re.findall(r"Received request (?:chat)?cmpl-", t)); return dict(served=self.served, asked=dict(self.asked))
 
 class Proxy:
     """Plain TCP in front of one server. With cut set, a chat stream is dropped after 10 chunks."""
@@ -137,7 +141,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "start":
         for p in PORTS:
             Server(p).log.unlink(missing_ok=True); Server(p).start(any("scaleout" in x for x in sys.argv))
-            if GPU: Server(p).ready()       # one at a time, each measures the free memory of the card
+            if GPU and not CARDS: Server(p).ready()       # one at a time, each measures the free memory of the card
         for p in PORTS: Server(p).ready()
     elif sys.argv[1] == "stop":
         for p in PORTS:

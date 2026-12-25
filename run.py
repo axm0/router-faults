@@ -34,6 +34,7 @@ p.add_argument("--after", type=float, default=10); p.add_argument("--boot", type
 p.add_argument("--timeout", type=float, default=8, help="client gives up after this many seconds")
 p.add_argument("--sessions", type=int, default=40, help="number of conversations the prompts belong to")
 p.add_argument("--gate", choices=("1", "2", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
+p.add_argument("--words", type=int, default=0, help="random numbers added to every prompt, so the server has something new to read")
 p.add_argument("--long-words", type=int, default=6000); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
 p.add_argument("--max-first", type=float, default=0, help="give up before the fault if the median first token already takes longer than this: the computer is too busy")
 p.add_argument("--tag", default=""); p.add_argument("--rep", type=int, default=0)
@@ -66,6 +67,7 @@ async def one(s, rows, phase, i):
     t = time.monotonic(); r = dict(phase=phase, at=t, why="", first=None); sess = rng.randrange(a.sessions)
     base = f"http://127.0.0.1:{a.port}" if a.router != "direct" else seen_by_router[i % 4]
     prompt = f"conversation {sess:04d} " * 20 + f"turn {i}"
+    if a.words: prompt += " " + " ".join(str(rng.randrange(1000)) for _ in range(a.words))
     if a.long and phase != "probe" and rng.random() < a.long: r["long"] = True; prompt = " ".join(str(rng.randrange(1000)) for _ in range(a.long_words))
     try:
         async with s.post(base + "/v1/chat/completions", json=dict(model=model, stream=True, max_tokens=20, ignore_eos=True, messages=[dict(role="user", content=prompt)]), timeout=aiohttp.ClientTimeout(total=a.timeout)) as resp:
@@ -85,6 +87,8 @@ async def main():
     res = dict(router=a.router, version=a.version, engine=a.engine, policy=a.policy, fault=a.fault, tag=a.tag, rep=a.rep, timeout=a.timeout, rate=a.rate, secs=a.secs, extra=" ".join(extra),
         load=round(os.getloadavg()[0], 1), threads=len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(), nice=os.nice(0))
     if a.gate: res["gate"] = a.gate
+    if a.words: res["words"] = a.words
+    if REAL and os.environ.get("HARDWARE"): res.update(hardware=os.environ["HARDWARE"], model=os.environ.get("MODEL_NAME", ""))
     if a.long: res.update(long=a.long, long_words=a.long_words, per_word=a.per_word, block=a.block)
     try:
         async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0)) as s:
@@ -117,7 +121,7 @@ async def main():
                     res["error"] = "router not ready: " + rows[0]["why"]; return res
                 await asyncio.sleep(.5)
             await asyncio.sleep(2)
-            rows, lag = [], []
+            rows, lag = [], []; rng.seed(a.rep)      # the same traffic for every arm, however long the start took
             async def send(phase, secs):
                 nonlocal i
                 t0, n, tasks = time.monotonic(), 0, []
