@@ -85,7 +85,7 @@ That covers chat, chat with tools and `/v1/completions`. The fake server gave 3.
 The table counts requests sent while the server was stuck. Answers already streaming when it got stuck are lost with or without the gate, 1 to 5 in each run of version 2. On SMG the health check brings the server back sooner than the gate.
 
 The rule it had to pass was committed before the runs (`judge.py`). On real vLLM both versions passed every point that was tested. On fake servers **both failed**, so the gate failed its rule:
-- Version 1: it added 29 to 70 ms to the first token on a very busy computer, where the limit was 10, and once took out a healthy server that was reading long prompts.
+- Version 1: it added 29 to 70 ms to the first token on a very busy computer, where the limit was 10 (1 ms on a quiet Mac), and once took out a healthy server that was reading long prompts.
 - Version 2 also allows for prompts whose client gave up. It took out no healthy server in the judged runs and added 1 to 2 ms on reserved CPU threads. It missed the rule by one request: with long prompts that block a server, 80 of 600 requests failed with it and 79 without.
 
 The two results do not contradict each other. The two points that failed were not tested on real vLLM: there the delay had no limit, because it varies more than 10 ms between runs, and long prompts that block a server ran on fake servers only. Version 1 also met a busier computer on fake servers. How often a real server is blocked like that is not known.

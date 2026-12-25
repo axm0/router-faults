@@ -30,17 +30,17 @@ def gate_facts():
     out.append(f"{span(lost)} in each run of version 2")
     a, b = (pick(rows, 3, tag=tag, **stuck) for rows, tag in ((new, "mit-req3"), (real, "mitreal-req3"))); assert {r["back_after"] for r in a + b} == {None}
     out.append(f"`--request-timeout-secs 3` alone lost {f(a)} ({f(b)} on real vLLM)")
+    delay = load("results-delay.jsonl"); m = lambda tag: {round(1000 * r["first_fault"]) for r in pick(delay, 3, tag=tag)}; assert len(m("delay-on")) == len(m("delay-none")) == 1
     # what the rule in judge.py says about each version
     said = {n: [l for l in lines if l.startswith("FAIL") and l != "FAIL"] for n, lines in ((n, verdicts(n)) for n in "12")}
     ms = lambda l: int(re.search(r"([+-]\d+) ms", l)[1]); late = [ms(l) for l in said["1"] if "  3. " in l and "fake" in l]
     assert len(late) == 2 and [l for l in said["1"] if "longblock" in l and "smg-main" in l and "taken out 1 times" in l] and len(said["1"]) == 3, said["1"]
-    out.append(f"it added {span(late)} ms to the first token on a very busy computer, where the limit was 10, and once took out a healthy server")
+    out.append(f"it added {span(late)} ms to the first token on a very busy computer, where the limit was 10 ({m('delay-on').pop() - m('delay-none').pop()} ms on a quiet Mac), and once took out a healthy server")
     get = lambda rows, tag, v=("vllm-main", "smg-main"), **k: pick(rows, 3, tag=tag, version=v, **k)
     a, b = (max(r["failed"] for r in get(new, t, "smg-main")) for t in ("mit-v2-longblock", "mit-default-longblock"))
     assert [l for l in said["2"] if "longblock" in l and "smg-main" in l and "taken out 0 times" in l] and len(said["2"]) == 1, said["2"]
     out.append(f"{a} of 600 requests failed with it and {b} without")
-    delay = load("results-delay.jsonl"); m = lambda tag: {round(1000 * r["first_fault"]) for r in delay if r["tag"] == tag}
-    quiet = [ms(l) for l in verdicts("2") if "fake" in l and re.search(r"  [345]\. ", l)]; assert m("delay-on") == {53} and m("delay-none") == {52}
+    quiet = [ms(l) for l in verdicts("2") if "fake" in l and re.search(r"  [345]\. ", l)]
     out.append(f"added {span(quiet)} ms")
     slow = [get(new, t, "smg-main") for t in ("mit-v2-longslow", "mit-default-longslow")]
     out.append(f"SMG lost {f(slow[0])} of 1200 requests with it and {f(slow[1])} without")
