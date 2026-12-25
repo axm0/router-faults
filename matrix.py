@@ -37,7 +37,15 @@ POD += [(f"pod3-{n}-load{s}", "both", SERIES, ("round_robin",), f, f"{o} --words
 POD += [("pod3-v2-load70", "both", SERIES, ("round_robin",), "hang", f"--gate 2 --words 100 --rate {round(CAP * .7)} --after 25", CB5)]      # version 2 again, only reported
 POD += [(f"pod4-{n}", "both", SERIES, ("round_robin",), "none", o + QUIET, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("v3", "--gate 3", CB5))]
 POD += [(f"pod5-{n}", "both", SERIES, ("round_robin",), "slow", o + QUIET, x) for n, o, x in A2]
-MORE = {"pod2-default-longblock": 6, "pod2-v3-longblock": 6}      # more than REPS runs
+MORE = {"pod2-default-longblock": 6, "pod2-v3-longblock": 6}      # not REPS runs
+# Extra runs on the same computer, asked for by a review and decided after the plan and after the first series were seen. Reported, never judged. They are written to results-cards-extra.jsonl.
+# 1: hang while every prompt has about 16,000 bytes of English, client gives up after 8 or 60 seconds. 2: health check every second. 3: request timeout with the short breaker time that the gate gets.
+# 4: hangs of random length (random.Random(20261225).uniform(20, 40)), one run each, so that recovery does not always fall on the same moment of the gate's 5 seconds.
+HEALTH1 = "--health-check-endpoint /health_generate --health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2"
+EXTRA = [(f"extra1-{n}-client{t}", "both", SERIES, ("round_robin",), "hang", f"{o} --long 1 --long-words 2700 --english --rate 3 --timeout {t} --after 25", x) for t in (8, 60) for n, o, x in A2]
+EXTRA += [("extra2-health1", "both", SERIES, ("round_robin",), f, "--after 15" + QUIET, HEALTH1) for f in ("hang", "none")]
+EXTRA += [("extra3-req3cb5", "both", SERIES, ("round_robin",), "hang", "--after 25" + QUIET, "--request-timeout-secs 3 " + CB5)]
+SECS = [37.8, 38.6, 39.9, 35.0, 25.2, 23.4]; EXTRA += [(f"extra4-v3-{s}s", "both", SERIES, ("round_robin",), "hang", f"--gate 3 --after 25 --secs {s}" + QUIET, CB5) for s in SECS]; MORE.update({f"extra4-v3-{s}s": 1 for s in SECS})
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),
@@ -64,7 +72,7 @@ CHECKS = [
     *[(kind + where, "vllm", eng, TWO, f, rate + (f" --after 60 --boot {BOOT}" if f == "restart" else ""), "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm")) for f in ("none", "hang", "frozen", "slow", "restart")],
     *[(kind + where, "both", eng, TWO, "cut", rate, "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm"))],
     *[(tag, "vllm", eng, ("cache_aware",), f, "", "") for tag, eng in (("real-gpu-scaleout", "real"), ("twin-gpu-scaleout", "vllm-scaleout")) for f in ("none", "hang", "frozen")],
-    *MIT, *POD,
+    *MIT, *POD, *EXTRA,
     ("cb3", "both", "vllm", ("round_robin",), "cut", "", "--cb-failure-threshold 3"),
 ]
 def key(r): return tuple(r[k] for k in ("version", "engine", "policy", "fault", "tag", "rep"))
@@ -78,7 +86,7 @@ def run(kind, builds):
             todo.append(("direct", "", "", "vllm", "round_robin", "none", "", rep, "", ""))
             todo += [(r, v, b, "vllm", pol, f, "", rep, "", "") for f in FAULTS for pol in POLICIES for v, r, b in builds]
         else:
-            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS or tag.split("-")[0] + "*" in TAGS if TAGS else not tag.startswith(("real", "twin", "mit", "pod"))) and rep <= MORE.get(tag, REPS) for pol in pols for v, r, b in builds if who in ("both", r)]
+            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS or tag.split("-")[0] + "*" in TAGS if TAGS else not tag.startswith(("real", "twin", "mit", "pod", "extra"))) and rep <= MORE.get(tag, REPS) for pol in pols for v, r, b in builds if who in ("both", r)]
     done = {key(r) for r in load() if "error" not in r}
     todo = [t for t in todo if (t[1], t[3], t[4], t[5], t[6], t[7]) not in done]; q = queue.Queue(); [q.put(t) for t in todo]
     print(len(todo), "runs to do", flush=True)

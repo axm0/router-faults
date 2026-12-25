@@ -35,7 +35,7 @@ p.add_argument("--timeout", type=float, default=8, help="client gives up after t
 p.add_argument("--sessions", type=int, default=40, help="number of conversations the prompts belong to")
 p.add_argument("--gate", choices=("1", "2", "3", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
 p.add_argument("--words", type=int, default=0, help="random numbers added to every prompt, so the server has something new to read")
-p.add_argument("--long-words", type=int, default=6000); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
+p.add_argument("--long-words", type=int, default=6000); p.add_argument("--english", action="store_true", help="long prompts are common English words, about 4.5 bytes a token, not random numbers, about 1 byte a token"); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
 p.add_argument("--max-first", type=float, default=0, help="give up before the fault if the median first token already takes longer than this: the computer is too busy")
 p.add_argument("--tag", default=""); p.add_argument("--rep", type=int, default=0)
 p.add_argument("--out", default="", help="append the result to this file"); p.add_argument("--logs", default="logs")
@@ -48,6 +48,7 @@ if proxy: seen_by_router[0] = f"http://127.0.0.1:{a.port + 5}"
 behind = list(seen_by_router); gates = [a.port + 11 + i for i in range(4)] if a.gate else []
 if a.gate: seen_by_router = [f"http://127.0.0.1:{x}" for x in gates]
 model = "m" if REAL else "fake"; rng = random.Random(a.rep)
+ENGLISH = """time year people way day man thing woman life child world school state family student group country problem hand part place case week company system program question work government number night point home water room mother area money story fact month lot right study book eye job word business issue side kind head house service friend father power hour game line end member law car city community name president team minute idea body information back parent face others level office door health person art war history party result change morning reason research girl guy moment air teacher force education""".split()
 def fresh(): return f"{random.SystemRandom().randrange(10 ** 9):09d} " if REAL else ""      # every arm sends the same prompts, so without this a real server has them in its cache from the run before
 
 if REAL and a.fault not in ("none", "hang", "slow", "cut", "restart", "frozen"): sys.exit("this fault only exists on the fake servers")
@@ -69,7 +70,7 @@ async def one(s, rows, phase, i):
     base = f"http://127.0.0.1:{a.port}" if a.router != "direct" else seen_by_router[i % 4]
     prompt = f"conversation {sess:04d} " * 20 + f"turn {i}"
     if a.words: prompt += " " + fresh() + " ".join(str(rng.randrange(1000)) for _ in range(a.words))
-    if a.long and phase != "probe" and rng.random() < a.long: r["long"] = True; prompt = fresh() + " ".join(str(rng.randrange(1000)) for _ in range(a.long_words))
+    if a.long and phase != "probe" and rng.random() < a.long: r["long"] = True; prompt = fresh() + " ".join(rng.choice(ENGLISH) if a.english else str(rng.randrange(1000)) for _ in range(a.long_words))
     try:
         async with s.post(base + "/v1/chat/completions", json=dict(model=model, stream=True, max_tokens=20, ignore_eos=True, messages=[dict(role="user", content=prompt)]), timeout=aiohttp.ClientTimeout(total=a.timeout)) as resp:
             text = ""
@@ -90,6 +91,7 @@ async def main():
     if a.gate: res["gate"] = a.gate
     if a.words: res["words"] = a.words
     if REAL and os.environ.get("HARDWARE"): res.update(hardware=os.environ["HARDWARE"], model=os.environ.get("MODEL_NAME", ""))
+    if a.english: res["english"] = True
     if a.long: res.update(long=a.long, long_words=a.long_words, per_word=a.per_word, block=a.block)
     try:
         async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0)) as s:
