@@ -38,14 +38,23 @@ POD += [("pod3-v2-load70", "both", SERIES, ("round_robin",), "hang", f"--gate 2 
 POD += [(f"pod4-{n}", "both", SERIES, ("round_robin",), "none", o + QUIET, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("v3", "--gate 3", CB5))]
 POD += [(f"pod5-{n}", "both", SERIES, ("round_robin",), "slow", o + QUIET, x) for n, o, x in A2]
 MORE = {"pod2-default-longblock": 6, "pod2-v3-longblock": 6}      # not REPS runs
-# Extra runs on the same computer, asked for by a review and decided after the plan and after the first series were seen. Reported, never judged. They are written to results-cards-extra.jsonl.
-# 1: hang while every prompt has about 16,000 bytes of English, client gives up after 8 or 60 seconds. 2: health check every second. 3: request timeout with the short breaker time that the gate gets.
-# 4: hangs of random length (random.Random(20261225).uniform(20, 40)), one run each, so that recovery does not always fall on the same moment of the gate's 5 seconds.
-HEALTH1 = "--health-check-endpoint /health_generate --health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2"
-EXTRA = [(f"extra1-{n}-client{t}", "both", SERIES, ("round_robin",), "hang", f"{o} --long 1 --long-words 2700 --english --rate 3 --timeout {t} --after 25", x) for t in (8, 60) for n, o, x in A2]
-EXTRA += [("extra2-health1", "both", SERIES, ("round_robin",), f, "--after 15" + QUIET, HEALTH1) for f in ("hang", "none")]
-EXTRA += [("extra3-req3cb5", "both", SERIES, ("round_robin",), "hang", "--after 25" + QUIET, "--request-timeout-secs 3 " + CB5)]
-SECS = [37.8, 38.6, 39.9, 35.0, 25.2, 23.4]; EXTRA += [(f"extra4-v3-{s}s", "both", SERIES, ("round_robin",), "hang", f"--gate 3 --after 25 --secs {s}" + QUIET, CB5) for s in SECS]; MORE.update({f"extra4-v3-{s}s": 1 for s in SECS})
+# Extra runs on the same computer, decided after the plan and after the first four judged series were seen. Reported, never judged. They are written to results-cards-extra.jsonl.
+# The strongest settings the routers have themselves: a health check that asks for one token every second and takes a server out after one (fast1) or two (fast2) failures, with the short breaker time that the gate gets,
+# under every load and fault of the judged runs. "slow5" and "v3" repeat the 5 second check and the gate next to it, at 20 requests a second. "canary" is the vLLM router's --worker-canary-interval-secs, which only asks servers that have no requests.
+FAST = "--health-check-endpoint /health_generate --health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold "
+F2 = (("fast1", "", FAST + "1 " + CB5), ("fast2", "", FAST + "2 " + CB5)); F4 = F2 + (("slow5", "", HEALTH), ("v3", "--gate 3", CB5)); extra = lambda n, tag, f, o, x, who="both": (f"extra{n}-{tag}", who, SERIES, ("round_robin",), f, o, x)
+EXTRA = [extra(1, n, f, o + (" --after 25" if n == "v3" else " --after 15") + QUIET, x) for f in ("hang", "frozen") for n, o, x in F4] + [extra(1, n, "none", o + QUIET, x) for n, o, x in F2]
+EXTRA += [extra(1, "canary", "hang", "--after 15" + QUIET, "--worker-canary-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 1 " + CB5, "vllm")]
+EXTRA += [extra(2, f"{n}-longblock", "none", f"--long .02 --long-words {WORDS}", x) for n, _, x in F2] + [extra(2, f"{n}-long", "none", "--long .1 --long-words 1800", x) for n, _, x in F2]
+def at_load(n, s, arms): return [extra(n, f"{a}-load{s}", f, f"{o} --words 100 --rate {round(CAP * s / 100)}" + (" --after 15" if f == "hang" else ""), x) for f in ("hang", "none") for a, o, x in arms]
+EXTRA += at_load(3, 70, F2)
+# 4: hang while every prompt has about 16,000 bytes of English, client gives up after 8 or 60 seconds, with the gate, without it and with the fast check.
+EXTRA += [extra(4, f"{n}-client{t}", "hang", f"{o} --long 1 --long-words 2700 --english --rate 3 --timeout {t} --after 25", x) for t in (8, 60) for n, o, x in A2 + F2]
+# 5: request timeout with the short breaker time. 6: hangs of random length (random.Random(20261225).uniform(20, 40)), one run each, so that recovery does not always fall on the same moment of the gate's 5 seconds.
+EXTRA += [extra(5, "req3cb5", "hang", "--after 25" + QUIET, "--request-timeout-secs 3 " + CB5)]
+SECS = [37.8, 38.6, 39.9, 35.0, 25.2, 23.4]; EXTRA += [extra(6, f"v3-{s}s", "hang", f"--gate 3 --after 25 --secs {s}" + QUIET, CB5) for s in SECS]
+EXTRA += at_load(7, 50, F2) + at_load(8, 90, F2) + [extra(9, n, "slow", QUIET, x) for n, _, x in F2]
+MORE.update({f"extra6-v3-{s}s": 1 for s in SECS} | {f"extra2-{n}-longblock": 6 for n in ("fast1", "fast2")})
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),

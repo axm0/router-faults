@@ -1,4 +1,5 @@
 """How a reply is judged and how a run is counted. No clocks and no network here, so it can be tested on its own."""
+import datetime, re
 TOKENS = 20                      # the fake server sends this many
 
 def verdict(status, text, real=False):
@@ -24,4 +25,12 @@ def summary(rows, t_on, secs):
         after_failed=sum(1 for r in rows if r["phase"] == "after" and r["why"]), first_before=first("before"), first_fault=first("fault"),
         lost_at=sorted(round(r["at"] - t_on, 1) for r in rows if r["why"]))      # every phase, in seconds from the start of the fault
     if long: out.update(long_sent=len(long), long_failed=sum(bool(r["why"]) for r in long), long_first=middle(r["first"] for r in long if not r["why"]))
+    return out
+
+def taken_out(log, ports, t0):
+    """When a router's own health check took a server out, from its log: [[seconds after t0, server], ...]. Log times are UTC, whole seconds."""
+    out = []
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
+        m = re.search(r"Worker http://127\.0\.0\.1:(\d+) marked unhealthy", line) or re.search(r"worker_url=http://127\.0\.0\.1:(\d+) old=Ready new=(?!Ready)", line)
+        if m: at = datetime.datetime.fromisoformat(line[:19]).replace(tzinfo=datetime.timezone.utc).timestamp(); out.append([round(at - t0), ports.index(int(m[1]))])
     return out

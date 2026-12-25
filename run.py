@@ -132,7 +132,7 @@ async def main():
                     await asyncio.sleep(max(0, t0 + n / a.rate - time.monotonic())); lag.append(time.monotonic() - t0 - n / a.rate)
                     tasks.append(asyncio.create_task(one(s, rows, phase, i))); i += 1; n += 1
                 return tasks
-            early = await send("before", a.warm); before = await stats(); t_on = time.monotonic()
+            early = await send("before", a.warm); before = await stats(); t_on = time.monotonic(); wall = time.time()
             usual = counting.middle(r["first"] for r in rows)
             if a.max_first and (usual is None or usual > a.max_first): await asyncio.gather(*early); res["error"] = f"too slow before the fault: {usual}"; return res
             if proxy: proxy.cut = True
@@ -166,6 +166,7 @@ async def main():
                 back_after=returning.result() if returning.done() and not returning.cancelled() else None, lag_max=round(max(lag), 3), health=health, gauges=gauges, asked=now[1]["asked"])
             if gp:
                 async with s.get(seen_by_router[1] + "/gate") as x: res["gate_events"] = [[round(e["at"] - t_on, 1), e["server"], e["what"]] for e in await x.json()]
+            if "--health-check-endpoint" in extra: log.flush(); res["taken_out"] = counting.taken_out(pathlib.Path(log.name).read_text(errors="replace"), ports, wall)
             return res
     finally:
         for x in (rp, gp):

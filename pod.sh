@@ -3,7 +3,7 @@
 # bash pod.sh setup       vLLM, the model and this harness in $DIR (about 30 GB)
 # bash pod.sh measure     how long a prompt it reads in 3 seconds, and the capacity. Written to measured.env, used by all runs
 # bash pod.sh 1 to 7      one series of runs, finished runs are skipped. The servers stay up for the next one
-# bash pod.sh extra      runs that are reported and not judged, see EXTRA in matrix.py
+# bash pod.sh extra       runs that are reported and not judged, see EXTRA in matrix.py
 # bash pod.sh stop        stops the servers
 # Needs SMG_BIN and VLLM_ROUTER_BIN. HARDWARE is text that is stored with each run. DRY is for trying it out, see matrix.py.
 cd "$(dirname "$0")"; HERE=$PWD; DIR=${DIR:-$HERE/cards}; mkdir -p "$DIR"; UV=${UV:-uv}
@@ -30,4 +30,4 @@ case $1 in
   stop) $PY real.py stop; exit;;
 esac
 [ -x "$SMG_BIN" ] && [ -x "$VLLM_ROUTER_BIN" ] && . "$DIR/measured.env" || { echo "SMG_BIN, VLLM_ROUTER_BIN or measured.env is missing"; exit 1; }; export CAPACITY WORDS
-case $1 in 1) series stuck "pod1*";; 2) series long "pod2*";; 3) series load70 "$(load 70)";; 4) series delay "pod4*";; 5) series load50 "$(load 50)";; 6) series load90 "$(load 90)";; 7) series slow "pod5*";; extra) export OUT=results-cards-extra.jsonl; for n in 1 2 3 4; do series extra$n "extra$n*"; done;; *) echo "no series $1"; exit 1;; esac
+case $1 in 1) series stuck "pod1*";; 2) series long "pod2*";; 3) series load70 "$(load 70)";; 4) series delay "pod4*";; 5) series load50 "$(load 50)";; 6) series load90 "$(load 90)";; 7) series slow "pod5*";; extra) export OUT=results-cards-extra.jsonl; for n in 1 2 3 4 5 6 7 8 9; do series extra$n "extra$n*"; done;; *) echo "no series $1"; exit 1;; esac

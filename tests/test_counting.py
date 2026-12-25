@@ -35,3 +35,10 @@ def test_nothing_failed_and_nothing_worked():
 def test_long_prompts_are_counted_apart():
     r = counting.summary([req("fault", 100), req("fault", 101, long=True, first=3), req("fault", 102, "timeout", long=True), req("before", 90, long=True)], 100, 30)
     assert (r["long_sent"], r["long_failed"], r["long_first"], r["sent"], r["failed"]) == (2, 1, 3, 3, 1)
+
+def test_servers_taken_out_are_read_from_the_router_log():
+    log = """2026-12-25 20:54:05  \x1b[33mWARN\x1b[0m vllm_router_rs::core::worker: src/core/worker.rs:807: Worker http://127.0.0.1:9601 marked unhealthy: error sending request
+2026-12-25 20:54:16  INFO smg_worker::health::manager: Worker status transition \x1b[3mworker_url\x1b[0m\x1b[2m=\x1b[0mhttp://127.0.0.1:9603 \x1b[3mold\x1b[0m\x1b[2m=\x1b[0mReady \x1b[3mnew\x1b[0m\x1b[2m=\x1b[0mNotReady
+2026-12-25 20:54:31  INFO smg_worker::health::manager: Worker status transition worker_url=http://127.0.0.1:9603 old=NotReady new=Ready
+Worker http://127.0.0.1:9601 is healthy"""
+    assert counting.taken_out(log, [9601, 9602, 9603, 9604], 1798232044.7) == [[0, 0], [11, 2]]
