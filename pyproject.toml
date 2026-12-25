@@ -3,10 +3,23 @@ name = "router-faults"
 version = "0.1.0"
 description = "Breaks one of four model servers behind a real LLM request router and counts what clients lose"
 requires-python = ">=3.12"
-dependencies = ["aiohttp"]
+dependencies = ["aiohttp==3.14.5"]
 
 [dependency-groups]
-dev = ["pytest", "matplotlib"]
+dev = ["pytest==9.2.0", "matplotlib==3.11.2"]
 
 [tool.uv]
 package = false
+
+# What the results in this repository were made with. The routers were built from source with "cargo build --release --locked".
+[tool.router-faults]
+"smg 1.18.0" = "f65f0ff1365c3b7c14bddaf4fe0607314a72da51"
+"smg main" = "7d1f72bc9473672d08baa316334a6bfb035297cd"
+"vllm-router 0.1.18.1" = "c8703ba0c5835e23eae4ff36fd28a845e83e6b6f"
+"vllm-router main" = "44aecf31907e203475b99d0d47953dce6e4f458b"
+"vllm-router pull request 538" = "6bf2bb84eb6ad10cf3e9368109dd416211795cc1"
+vllm = "0.35.0"       # from PyPI, with torch 2.14.0 for CUDA 13.0, and the CPU build of the same version
+transformers = "5.25.1"
+model = "HuggingFaceTB/SmolLM2-135M-Instruct"
+"model.safetensors sha256" = "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c"
+python = "3.12.3"
