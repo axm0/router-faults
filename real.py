@@ -31,7 +31,7 @@ class Server:
     def scaleout(self): return "scaleout" in self.pidfile.read_text()
     def start(self, scaleout=None):
         if scaleout is None: scaleout = self.scaleout
-        c = ["nice", "-n", "15", "taskset", "-c", CPUS, os.environ["VLLM"], "serve", os.environ["MODEL"], "--served-model-name", "m", "--host", "127.0.0.1", "--port", str(self.port),
+        c = ["taskset", "-c", CPUS, os.environ["VLLM"], "serve", os.environ["MODEL"], "--served-model-name", "m", "--host", "127.0.0.1", "--port", str(self.port),
              "--dtype", "bfloat16", "--max-model-len", "8192", "--enforce-eager", "--enable-log-requests", "--enable-auto-tool-choice", "--tool-call-parser", "hermes",
              "--chat-template", str(HERE / "tools.jinja"), *(["--enable-scale-out"] if scaleout else []), *(["--gpu-memory-utilization", os.environ.get("GPU_SHARE", "0.2")] if GPU else [])]
         DIR.mkdir(parents=True, exist_ok=True)

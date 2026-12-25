@@ -13,20 +13,20 @@ TWO = ("round_robin", "cache_aware"); BOOT = os.environ.get("BOOT", "20"); POLIC
 HEALTH = "--health-check-endpoint /health_generate --health-check-interval-secs 5 --health-check-timeout-secs 3 --health-failure-threshold 2"
 CB5 = "--cb-timeout-duration-secs 5"      # let the router's own breaker try again after 5 seconds, not 60
 # The mitigation runs: arm, routers, options for run.py, options for the router. judge.py says what they have to show.
-ARMS = [("default", "both", "--after 10", ""), ("health", "both", "--after 30", HEALTH), ("req3", "smg", "--after 10", "--request-timeout-secs 3"),
-        ("on", "both", "--gate on --after 75", ""), ("on5", "both", "--gate on --after 40", CB5)]
+ARMS = [("default", "both", "--after 10", ""), ("health", "both", "--after 15", HEALTH), ("req3", "smg", "--after 10", "--request-timeout-secs 3"),
+        ("on", "both", "--gate 1 --after 75", ""), ("on5", "both", "--gate 1 --after 25", CB5), ("v2", "both", "--gate 2 --after 25", CB5)]
 LONG = [("long", "--long .1 --per-word .0005"), ("longblock", "--long .02 --per-word .0005 --block"),       # 3 seconds to the first token
         ("longslow", "--long .005 --per-word .0015 --block --secs 60 --timeout 30")]                      # 9 seconds, slower than the gate allows for
 MIT = [(f"mit-{n}", who, "vllm", ("round_robin",), f, o, x) for n, who, o, x in ARMS for f in ("hang", "frozen")]
-MIT += [(f"mit-{n}", "both", "vllm", ("round_robin",), f, o, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("on5", "--gate on", CB5)) for f in ("none", "slow") if (n, f) != ("off", "slow")]
-MIT += [(f"mit-{n}-{l}", "both", "vllm", ("round_robin",), "none", f"{o} {lo}", x) for l, lo in LONG for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
-MIT += [(f"mit-{n}", "both", "vllm", ("cache_aware",), f, o, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("hang", "frozen")]
-MIT += [(f"mit-{n}-rate2", "both", "vllm", ("round_robin",), "hang", o + " --rate 2", x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
+MIT += [(f"mit-{n}", "both", "vllm", ("round_robin",), f, o, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5)) for f in ("none", "slow") if (n, f) != ("off", "slow")]
+MIT += [(f"mit-{n}-{l}", "both", "vllm", ("round_robin",), "none", f"{o} {lo}", x) for l, lo in LONG for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5))]
+MIT += [(f"mit-{n}", "both", "vllm", ("cache_aware",), f, o, x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5)) for f in ("hang", "frozen")]
+MIT += [(f"mit-{n}-rate2", "both", "vllm", ("round_robin",), "hang", o + " --rate 2", x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5))]
 # On real servers a run is given up and repeated if the first token takes over 0.3 seconds before the fault: then the computer is too busy.
 QUIET = " --max-first .3"
 MIT += [(f"mitreal-{n}", who, "real", ("round_robin",), f, o + QUIET, x) for n, who, o, x in ARMS if n != "on" for f in ("hang", "frozen")]
-MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("none", "slow")]
-MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800" + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
+MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5)) for f in ("none", "slow")]
+MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800" + QUIET, x) for n, o, x in (("default", "", ""), ("on5", "--gate 1", CB5), ("v2", "--gate 2", CB5))]
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),

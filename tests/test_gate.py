@@ -41,6 +41,12 @@ def test_two_long_prompts_get_the_time_of_both():
     w = World(); [w.ask(w.s[0], 24000) for _ in range(2)]; [w.ask(w.s[0], 0) for _ in range(4)]; w.run(7.9); assert not w.what()
     w.run(.4); assert w.what() == [(0, "out")]
 
+def test_a_prompt_whose_client_left_may_still_be_read():
+    for version, out in ((2, []), (1, [(0, "out")])):
+        w = World(version=version); k, _ = w.ask(w.s[0], 24000); [w.ask(w.s[0], 0) for _ in range(4)]; w.run(1); w.g.gone(w.s[0], k); w.run(3.9); assert w.what() == out
+    w = World(); k, _ = w.ask(w.s[0], 24000); w.g.gone(w.s[0], k); k, _ = w.ask(w.s[0], 0); w.g.token(w.s[0], k)      # a first token: that prompt is done
+    w.now += 10; [w.ask(w.s[0], 0) for _ in range(3)]; w.run(2.2); assert w.what() == [(0, "out")]
+
 def test_one_probe_brings_it_back():
     w = World(); [w.ask(w.s[0]) for _ in range(3)]; w.run(2.2); [w.g.gone(w.s[0], k) for k in (1, 2, 3)]
     w.run(4.8); assert w.ask(w.s[0])[1] is None

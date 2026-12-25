@@ -5,6 +5,7 @@ python worker.py PORT vllm|vllm-scaleout|sglang      (vllm-scaleout is vLLM star
 POST /fault {"mode": ...} sets the fault. "frozen" and "restart" are done from outside by run.py, with signals.
 FIRST and GAP set the seconds to the first token and between tokens, RENDER_STATUS what /render answers.
 PER_WORD adds seconds to the first token for each prompt word after the first 100. BLOCK=1 stops all other answers while a prompt is read.
+It goes on reading a prompt whose client has left. A real vLLM drops it (vllm/v1/engine/async_llm.py:834), so this is the harder case.
 
 What is copied while a server is broken, read from vLLM 70b7578 and SGLang e5af336.
 

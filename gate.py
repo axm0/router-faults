@@ -1,7 +1,7 @@
 """A thin proxy between a router and its servers. It takes a stuck server out, moves the waiting requests elsewhere, and lets the server back in.
 
 python gate.py FIRST_PORT http://server1 http://server2 ...    one port per server; the router gets these ports as its servers
-MODE=off passes everything through and never acts, to measure what the extra hop costs.
+MODE=off passes everything through and never acts, to measure what the extra hop costs. VERSION=1 is the first version, see judge.py.
 
 A server is taken out when all of this is true:
   - COUNT streaming requests (3) have waited for their first token longer than the patience,
@@ -9,7 +9,8 @@ A server is taken out when all of this is true:
   - another server has sent one in that time,
   - at least half of the servers would still be in.
 Patience is WAIT seconds (2) plus PER_KB seconds (0.125) for every 1000 bytes in all the requests waiting there, because long prompts are
-honestly slow and may be read one after another. That allows for a server that reads about 2,000 tokens a second.
+honestly slow and may be read one after another. Version 2 also counts requests whose client gave up without a token, until the next first
+token, because the server may still be reading them. That allows for a server that reads about 2,000 tokens a second.
 Requests that got no token yet are answered with 503, so the router tries them on another server. Nothing was sent to the client, so
 nothing is sent twice. While a server is out it answers 503 at once, except to one request every RETRY seconds (5). If that one gets a token,
 the server is back in. Requests without "stream" are passed on but not judged: they show nothing until they are finished.
@@ -25,14 +26,14 @@ ANSWERS = ("/completions", "/messages", "/responses", "/generate")      # a rout
 class Server:
     def __init__(self, url):
         self.url, self.waiting, self.out, self.retry_at, self.probe = url, {}, False, 0.0, None      # waiting: request -> (since, bytes, event that ends it)
-        self.last_token = float("-inf")
+        self.last_token = float("-inf"); self.left = 0      # left: bytes of requests that went away without a token
 
 class Gate:
-    def __init__(self, urls, on=True, wait=2.0, per_kb=0.125, count=3, retry=5.0, clock=time.monotonic):
+    def __init__(self, urls, on=True, wait=2.0, per_kb=0.125, count=3, retry=5.0, version=2, clock=time.monotonic):
         self.servers = [Server(u) for u in urls]; self.on, self.wait, self.per_kb, self.count, self.retry, self.clock = on, wait, per_kb, count, retry, clock
-        self.events = []
+        self.events, self.version = [], version
     def note(self, s, what): self.events.append(dict(at=self.clock(), server=self.servers.index(s), what=what))
-    def patience(self, s): return self.wait + self.per_kb * sum(n for _, n, _ in s.waiting.values()) / 1000
+    def patience(self, s): return self.wait + self.per_kb * (s.left + sum(n for _, n, _ in s.waiting.values())) / 1000
 
     def admit(self, s, key, size):
         """May this request go to the server? Returns the event that ends its wait, or None for no."""
@@ -43,11 +44,12 @@ class Gate:
         s.waiting[key] = (now, size, asyncio.Event()); return s.waiting[key][2]
     def token(self, s, key):
         """The server sent something for this request."""
-        s.last_token = self.clock(); s.waiting.pop(key, None)
+        s.last_token = self.clock(); s.waiting.pop(key, None); s.left = 0
         if s.out: s.out, s.probe = False, None; self.note(s, "in")
     def gone(self, s, key):
         """The request ended, for whatever reason."""
-        s.waiting.pop(key, None)
+        w = s.waiting.pop(key, None)
+        if w and self.version > 1 and not s.out: s.left += w[1]
         if s.probe == key: s.probe = None; s.retry_at = self.clock() + self.retry
     def check(self):
         now = self.clock()
@@ -60,7 +62,7 @@ class Gate:
             if len(late) < self.count or now - s.last_token <= limit: continue
             if not any(p.last_token > now - limit for p in self.servers if p is not s and not p.out): continue
             if 2 * (sum(p.out for p in self.servers) + 1) > len(self.servers): continue
-            s.out, s.retry_at = True, now + self.retry; self.note(s, "out")
+            s.out, s.retry_at, s.left = True, now + self.retry, 0; self.note(s, "out")
             for _, _, end in s.waiting.values(): end.set()
 
 def no(why): return web.json_response(dict(error=dict(message=why, type="ServiceUnavailable", code=503)), status=503)
@@ -120,6 +122,6 @@ async def start(gate, first_port):
 
 async def main():
     env = os.environ.get
-    gate = Gate(sys.argv[2:], env("MODE", "on") != "off", float(env("WAIT", 2)), float(env("PER_KB", .125)), int(env("COUNT", 3)), float(env("RETRY", 5)))
+    gate = Gate(sys.argv[2:], env("MODE", "on") != "off", float(env("WAIT", 2)), float(env("PER_KB", .125)), int(env("COUNT", 3)), float(env("RETRY", 5)), int(env("VERSION", 2)))
     await start(gate, int(sys.argv[1])); await asyncio.Event().wait()
 if __name__ == "__main__": asyncio.run(main())

@@ -19,6 +19,7 @@ BREAKS = [      # file, what is there, what to put instead, test file that has t
     ("worker.py", "mine % 2", "served % 2", "test_worker.py"),
     ("gate.py", "if len(late) < self.count or now - s.last_token <= limit: continue", "if len(late) < self.count: continue", "test_gate.py"),
     ("gate.py", "sum(n for _, n, _ in s.waiting.values())", "max((n for _, n, _ in s.waiting.values()), default=0)", "test_gate.py"),
+    ("gate.py", "s.waiting.pop(key, None); s.left = 0", "s.waiting.pop(key, None)", "test_gate.py"),
     ("gate.py", "if 2 * (sum(p.out for p in self.servers) + 1) > len(self.servers): continue", "", "test_gate.py"),
     ("gate.py", "judged = r.path.endswith(ANSWERS) and bool(", "judged = bool(", "test_gate.py"),
     ("gate.py", "if s.probe is not None or now < s.retry_at: return None", "if now < s.retry_at: return None", "test_gate.py"),

@@ -4,7 +4,7 @@ python run.py --router smg --bin /path/to/smg --policy round_robin --fault hang
 The binary can also come from SMG_BIN or VLLM_ROUTER_BIN. Anything after -- goes to the router.
 --router direct skips the router and spreads requests evenly, to test the harness itself.
 --engine real uses the vLLM servers that "python real.py start" left running.
---gate on puts gate.py between the router and the servers, --gate off does the same but it never acts.
+--gate 2 puts gate.py (1: its first version) between the router and the servers, --gate off does the same but it never acts.
 """
 import argparse, asyncio, json, os, pathlib, random, re, signal, socket, subprocess, sys, time
 import aiohttp
@@ -26,7 +26,7 @@ p.add_argument("--warm", type=float, default=5); p.add_argument("--secs", type=f
 p.add_argument("--after", type=float, default=10); p.add_argument("--boot", type=float, default=0, help="seconds a restarted fake server needs before it listens")
 p.add_argument("--timeout", type=float, default=8, help="client gives up after this many seconds")
 p.add_argument("--sessions", type=int, default=40, help="number of conversations the prompts belong to")
-p.add_argument("--gate", choices=("on", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
+p.add_argument("--gate", choices=("1", "2", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
 p.add_argument("--long-words", type=int, default=6000); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
 p.add_argument("--max-first", type=float, default=0, help="give up before the fault if the median first token already takes longer than this: the computer is too busy")
 p.add_argument("--tag", default=""); p.add_argument("--rep", type=int, default=0)
@@ -75,7 +75,8 @@ async def main():
     pathlib.Path(a.logs).mkdir(exist_ok=True)
     name = "-".join(str(x) for x in (a.router, a.version, a.engine, a.policy, a.fault, a.tag, a.rep) if x != "")
     procs = [start_worker(i) for i in range(4)]; log = open(f"{a.logs}/{name}.txt", "w"); rp = gp = None
-    res = dict(router=a.router, version=a.version, engine=a.engine, policy=a.policy, fault=a.fault, tag=a.tag, rep=a.rep, timeout=a.timeout, rate=a.rate, secs=a.secs, extra=" ".join(extra))
+    res = dict(router=a.router, version=a.version, engine=a.engine, policy=a.policy, fault=a.fault, tag=a.tag, rep=a.rep, timeout=a.timeout, rate=a.rate, secs=a.secs, extra=" ".join(extra),
+        load=round(os.getloadavg()[0], 1), threads=len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(), nice=os.nice(0))
     if a.gate: res["gate"] = a.gate
     if a.long: res.update(long=a.long, long_words=a.long_words, per_word=a.per_word, block=a.block)
     try:
@@ -98,7 +99,7 @@ async def main():
                 try: await stats(); break
                 except aiohttp.ClientError: await asyncio.sleep(.1)
             if proxy: await proxy.start()
-            if a.gate: gp = subprocess.Popen([sys.executable, str(HERE / "gate.py"), str(gates[0]), *behind], env=dict(os.environ, MODE=a.gate), stdout=log, stderr=log); await asyncio.sleep(1.5)
+            if a.gate: gp = subprocess.Popen([sys.executable, str(HERE / "gate.py"), str(gates[0]), *behind], env=dict(os.environ, MODE="off" if a.gate == "off" else "on", VERSION=a.gate if a.gate != "off" else "2"), stdout=log, stderr=log); await asyncio.sleep(1.5)
             start = [x["served"] for x in await stats()]
             if a.router != "direct": rp = subprocess.Popen(router_cmd(), stdout=log, stderr=log)
             end = time.monotonic() + 90; i = 0      # ready once every server has been given a request
