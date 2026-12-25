@@ -11,6 +11,20 @@ OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.
 STOP = time.monotonic() + 60 * float(os.environ.get("MINUTES", 1e6))      # start no new run after this
 TWO = ("round_robin", "cache_aware"); BOOT = os.environ.get("BOOT", "20"); POLICIES = ("round_robin", "power_of_two", "cache_aware"); FAULTS = ("none", "hang", "frozen", "slow", "cut", "error", "restart")
 HEALTH = "--health-check-endpoint /health_generate --health-check-interval-secs 5 --health-check-timeout-secs 3 --health-failure-threshold 2"
+CB5 = "--cb-timeout-duration-secs 5"      # let the router's own breaker try again after 5 seconds, not 60
+# The mitigation runs: arm, routers, options for run.py, options for the router. judge.py says what they have to show.
+ARMS = [("default", "both", "--after 10", ""), ("health", "both", "--after 30", HEALTH), ("req3", "smg", "--after 10", "--request-timeout-secs 3"),
+        ("on", "both", "--gate on --after 75", ""), ("on5", "both", "--gate on --after 40", CB5)]
+LONG = [("long", "--long .1 --per-word .0005"), ("longblock", "--long .02 --per-word .0005 --block"),       # 3 seconds to the first token
+        ("longslow", "--long .005 --per-word .0015 --block --secs 60 --timeout 30")]                      # 9 seconds, slower than the gate allows for
+MIT = [(f"mit-{n}", who, "vllm", ("round_robin",), f, o, x) for n, who, o, x in ARMS for f in ("hang", "frozen")]
+MIT += [(f"mit-{n}", "both", "vllm", ("round_robin",), f, o, x) for n, o, x in (("default", "", ""), ("off", "--gate off", ""), ("on5", "--gate on", CB5)) for f in ("none", "slow") if (n, f) != ("off", "slow")]
+MIT += [(f"mit-{n}-{l}", "both", "vllm", ("round_robin",), "none", f"{o} {lo}", x) for l, lo in LONG for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
+MIT += [(f"mit-{n}", "both", "vllm", ("cache_aware",), f, o, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("hang", "frozen")]
+MIT += [(f"mit-{n}-rate2", "both", "vllm", ("round_robin",), "hang", o + " --rate 2", x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
+MIT += [(f"mitreal-{n}", who, "real", ("round_robin",), f, o, x) for n, who, o, x in ARMS if n != "on" for f in ("hang", "frozen")]
+MIT += [(f"mitreal-{n}", "both", "real", ("round_robin",), f, o, x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5)) for f in ("none", "slow")]
+MIT += [(f"mitreal-{n}-long", "both", "real", ("round_robin",), "none", o + " --long .1 --long-words 1800", x) for n, o, x in (("default", "", ""), ("on5", "--gate on", CB5))]
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
     ("sglang", "both", "sglang", POLICIES, "hang", "", ""),
@@ -37,6 +51,7 @@ CHECKS = [
     *[(kind + where, "vllm", eng, TWO, f, rate + (f" --after 60 --boot {BOOT}" if f == "restart" else ""), "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm")) for f in ("none", "hang", "frozen", "slow", "restart")],
     *[(kind + where, "both", eng, TWO, "cut", rate, "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm"))],
     *[(tag, "vllm", eng, ("cache_aware",), f, "", "") for tag, eng in (("real-gpu-scaleout", "real"), ("twin-gpu-scaleout", "vllm-scaleout")) for f in ("none", "hang", "frozen")],
+    *MIT,
     ("cb3", "both", "vllm", ("round_robin",), "cut", "", "--cb-failure-threshold 3"),
 ]
 def key(r): return tuple(r[k] for k in ("version", "engine", "policy", "fault", "tag", "rep"))
@@ -49,7 +64,7 @@ def run(kind, builds):
             todo.append(("direct", "", "", "vllm", "round_robin", "none", "", rep, "", ""))
             todo += [(r, v, b, "vllm", pol, f, "", rep, "", "") for f in FAULTS for pol in POLICIES for v, r, b in builds]
         else:
-            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS if TAGS else not tag.startswith(("real", "twin"))) for pol in pols for v, r, b in builds if who in ("both", r)]
+            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS or tag.split("-")[0] + "*" in TAGS if TAGS else not tag.startswith(("real", "twin", "mit"))) for pol in pols for v, r, b in builds if who in ("both", r)]
     done = {key(r) for r in load() if "error" not in r}
     todo = [t for t in todo if (t[1], t[3], t[4], t[5], t[6], t[7]) not in done]; q = queue.Queue(); [q.put(t) for t in todo]
     print(len(todo), "runs to do", flush=True)

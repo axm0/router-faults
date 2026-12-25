@@ -4,6 +4,7 @@ python worker.py PORT vllm|vllm-scaleout|sglang      (vllm-scaleout is vLLM star
 
 POST /fault {"mode": ...} sets the fault. "frozen" and "restart" are done from outside by run.py, with signals.
 FIRST and GAP set the seconds to the first token and between tokens, RENDER_STATUS what /render answers.
+PER_WORD adds seconds to the first token for each prompt word after the first 100. BLOCK=1 stops all other answers while a prompt is read.
 
 What is copied while a server is broken, read from vLLM 70b7578 and SGLang e5af336.
 
@@ -27,6 +28,7 @@ port, engine = int(sys.argv[1]), sys.argv[2].split("-")[0]
 if len(sys.argv) > 3: time.sleep(float(sys.argv[3]))      # a real server loads its model before it listens
 scaleout = sys.argv[2].endswith("-scaleout")
 FIRST, GAP, TOKENS, SLOW = float(os.environ.get("FIRST", 0.05)), float(os.environ.get("GAP", 0.01)), 20, 20   # seconds to the first token, then between tokens
+PER_WORD, BLOCK = float(os.environ.get("PER_WORD", 0)), bool(os.environ.get("BLOCK")); reading = asyncio.Lock()
 mode, served, live, started = "ok", 0, 0, time.time()
 running = 0                      # requests the engine is working on
 gauge = 0                        # what the last finished engine step reported for running
@@ -96,7 +98,7 @@ async def stats(r): return web.json_response(dict(served=served, live=live, aske
 
 async def chat(r):
     global served, live, running, accepted, received
-    body = await r.json(); served += 1; rid = f"chatcmpl-{port}-{served}"; live += 1; accepted += 1; in_engine = False
+    body = await r.json(); served += 1; mine = served; rid = f"chatcmpl-{port}-{served}"; live += 1; accepted += 1; in_engine = False
     async def head():
         out = web.StreamResponse(headers={"Content-Type": "text/event-stream"}); await out.prepare(r); return out
     try:
@@ -107,14 +109,19 @@ async def chat(r):
         out = await head() if engine == "vllm" and body.get("stream") else None
         if mode == "hang": await stuck(r); return out or web.Response(status=500)
         received += 1; running += 1; in_engine = True; k = SLOW if mode == "slow" else 1
-        step(); await asyncio.sleep(FIRST * k)
+        step(); wait = (FIRST + PER_WORD * max(0, len(token_ids(body)) - 100)) * k
+        if BLOCK:
+            async with reading: await asyncio.sleep(wait)
+        else: await asyncio.sleep(wait)
         if not body.get("stream"):
             await asyncio.sleep(GAP * TOKENS * k)
             return web.json_response(dict(id=rid, object="chat.completion", created=0, model="fake", choices=[dict(index=0, message=dict(role="assistant", content="t " * TOKENS), finish_reason="stop")], usage=dict(prompt_tokens=5, completion_tokens=TOKENS, total_tokens=5 + TOKENS)))
         out = out or await head()
         for i in range(TOKENS):
             if mode == "hang": await stuck(r); return out
-            if i == TOKENS // 2 and (mode == "cut" or mode == "cut-half" and served % 2): r.transport.abort(); return out
+            if BLOCK:
+                async with reading: pass
+            if i == TOKENS // 2 and (mode == "cut" or mode == "cut-half" and mine % 2): r.transport.abort(); return out
             c = dict(id=rid, object="chat.completion.chunk", created=0, model="fake", choices=[dict(index=0, delta=dict(content=f"{port}:{i} "), finish_reason="stop" if i == TOKENS - 1 else None)])
             await out.write(f"data: {json.dumps(c)}\n\n".encode()); step(); await asyncio.sleep(GAP * k)
         await out.write(b"data: [DONE]\n\n"); await out.write_eof(); return out

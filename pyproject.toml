@@ -1,0 +1,12 @@
+[project]
+name = "router-faults"
+version = "0.1.0"
+description = "Breaks one of four model servers behind a real LLM request router and counts what clients lose"
+requires-python = ">=3.12"
+dependencies = ["aiohttp"]
+
+[dependency-groups]
+dev = ["pytest", "matplotlib"]
+
+[tool.uv]
+package = false

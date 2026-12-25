@@ -1,0 +1,124 @@
+"""A thin proxy between a router and its servers. It takes a stuck server out, moves the waiting requests elsewhere, and lets the server back in.
+
+python gate.py FIRST_PORT http://server1 http://server2 ...    one port per server; the router gets these ports as its servers
+MODE=off passes everything through and never acts, to measure what the extra hop costs.
+
+A server is taken out when all of this is true:
+  - COUNT streaming requests (3) have waited for their first token longer than the patience,
+  - it has sent no token at all to anyone for that long,
+  - another server has sent one in that time,
+  - at least half of the servers would still be in.
+Patience is WAIT seconds (2) plus PER_KB seconds (0.125) for every 1000 bytes of the longest waiting request, because a long prompt is
+honestly slow. That allows for a server that reads about 2,000 tokens a second.
+Requests that got no token yet are answered with 503, so the router tries them on another server. Nothing was sent to the client, so
+nothing is sent twice. While a server is out it answers 503 at once, except to one request every RETRY seconds (5). If that one gets a token,
+the server is back in. Requests without "stream" are passed on but not judged: they show nothing until they are finished.
+GET /gate on any port lists what happened. The idea is old, load balancers call it outlier detection. New here is judging by first tokens.
+"""
+import asyncio, json, os, sys, time
+import aiohttp
+from aiohttp import web
+
+HOP = {"host", "connection", "keep-alive", "transfer-encoding", "content-length", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate"}
+
+class Server:
+    def __init__(self, url):
+        self.url, self.waiting, self.out, self.retry_at, self.probe = url, {}, False, 0.0, None      # waiting: request -> (since, bytes, event that ends it)
+        self.last_token = float("-inf")
+
+class Gate:
+    def __init__(self, urls, on=True, wait=2.0, per_kb=0.125, count=3, retry=5.0, clock=time.monotonic):
+        self.servers = [Server(u) for u in urls]; self.on, self.wait, self.per_kb, self.count, self.retry, self.clock = on, wait, per_kb, count, retry, clock
+        self.events = []
+    def note(self, s, what): self.events.append(dict(at=self.clock(), server=self.servers.index(s), what=what))
+    def patience(self, s): return self.wait + self.per_kb * max((n for _, n, _ in s.waiting.values()), default=0) / 1000
+
+    def admit(self, s, key, size):
+        """May this request go to the server? Returns the event that ends its wait, or None for no."""
+        now = self.clock()
+        if s.out:
+            if s.probe is not None or now < s.retry_at: return None
+            s.probe = key; self.note(s, "probe")
+        s.waiting[key] = (now, size, asyncio.Event()); return s.waiting[key][2]
+    def token(self, s, key):
+        """The server sent something for this request."""
+        s.last_token = self.clock(); s.waiting.pop(key, None)
+        if s.out: s.out, s.probe = False, None; self.note(s, "in")
+    def gone(self, s, key):
+        """The request ended, for whatever reason."""
+        s.waiting.pop(key, None)
+        if s.probe == key: s.probe = None; s.retry_at = self.clock() + self.retry
+    def check(self):
+        now = self.clock()
+        if not self.on: return
+        for s in self.servers:
+            limit = self.patience(s); late = [k for k, (t, _, _) in s.waiting.items() if now - t > limit]
+            if s.out:
+                if s.probe in late: s.waiting[s.probe][2].set()
+                continue
+            if len(late) < self.count or now - s.last_token <= limit: continue
+            if not any(p.last_token > now - limit for p in self.servers if p is not s and not p.out): continue
+            if 2 * (sum(p.out for p in self.servers) + 1) > len(self.servers): continue
+            s.out, s.retry_at = True, now + self.retry; self.note(s, "out")
+            for _, _, end in s.waiting.values(): end.set()
+
+def no(why): return web.json_response(dict(error=dict(message=why, type="ServiceUnavailable", code=503)), status=503)
+
+def app_for(gate, s, session):
+    async def handle(r):
+        if r.path == "/gate": return web.json_response(gate.events)
+        body = await r.read(); key = object(); end = None; judged = False
+        if gate.on and r.method == "POST":
+            try: judged = bool(json.loads(body).get("stream"))
+            except (ValueError, AttributeError): pass
+            if judged:
+                end = gate.admit(s, key, len(body))
+                if end is None: return no("server is out")
+            elif s.out: return no("server is out")
+        out = None
+        async def ask():
+            resp = await session.request(r.method, s.url + r.path_qs, data=body or None, headers={k: v for k, v in r.headers.items() if k.lower() not in HOP}, allow_redirects=False)
+            try: return resp, (await resp.content.readany() if judged else None)      # judged: hold the reply until there is a first token
+            except BaseException: resp.close(); raise
+        task = asyncio.create_task(ask()); resp = None
+        try:
+            if judged:
+                stop = asyncio.create_task(end.wait())
+                try: await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+                finally: stop.cancel()
+                if not task.done(): return no("no first token in time")
+            resp, first = await task
+            if judged and resp.status == 200 and first: gate.token(s, key)
+            out = web.StreamResponse(status=resp.status, headers={k: v for k, v in resp.headers.items() if k.lower() not in HOP}); await out.prepare(r)
+            if first: await out.write(first)
+            async for chunk in resp.content.iter_any():
+                if judged: s.last_token = gate.clock()
+                await out.write(chunk)
+            await out.write_eof(); return out
+        except (aiohttp.ClientError, ConnectionError):      # the server refused or broke off: do the same to the router
+            if out is None: return no("server unreachable")
+            if r.transport: r.transport.abort()
+            return out
+        finally:
+            task.cancel(); gate.gone(s, key)
+            if resp is not None: resp.close()
+    app = web.Application(client_max_size=1 << 30); app.router.add_route("*", "/{p:.*}", handle); return app
+
+async def start(gate, first_port):
+    """Listens on one port per server. Returns a function that stops it."""
+    session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0), timeout=aiohttp.ClientTimeout(total=None), auto_decompress=False); runners = []
+    for i, s in enumerate(gate.servers):
+        x = web.AppRunner(app_for(gate, s, session), access_log=None, handler_cancellation=True, shutdown_timeout=1); await x.setup(); runners.append(x)
+        await web.TCPSite(x, "127.0.0.1", first_port + i).start()
+    async def tick():
+        while True: gate.check(); await asyncio.sleep(.1)
+    ticking = asyncio.create_task(tick())
+    async def stop():
+        ticking.cancel(); await asyncio.gather(*[x.cleanup() for x in runners]); await session.close()
+    return stop
+
+async def main():
+    env = os.environ.get
+    gate = Gate(sys.argv[2:], env("MODE", "on") != "off", float(env("WAIT", 2)), float(env("PER_KB", .125)), int(env("COUNT", 3)), float(env("RETRY", 5)))
+    await start(gate, int(sys.argv[1])); await asyncio.Event().wait()
+if __name__ == "__main__": asyncio.run(main())

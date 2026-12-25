@@ -4,10 +4,11 @@ python run.py --router smg --bin /path/to/smg --policy round_robin --fault hang
 The binary can also come from SMG_BIN or VLLM_ROUTER_BIN. Anything after -- goes to the router.
 --router direct skips the router and spreads requests evenly, to test the harness itself.
 --engine real uses the vLLM servers that "python real.py start" left running.
+--gate on puts gate.py between the router and the servers, --gate off does the same but it never acts.
 """
 import argparse, asyncio, json, os, pathlib, random, re, signal, socket, subprocess, sys, time
 import aiohttp
-import real
+import counting, real
 
 HERE = pathlib.Path(__file__).resolve().parent
 FAULTS = ("none", "hang", "slow", "cut", "cut-half", "error", "restart", "frozen")
@@ -25,6 +26,8 @@ p.add_argument("--warm", type=float, default=5); p.add_argument("--secs", type=f
 p.add_argument("--after", type=float, default=10); p.add_argument("--boot", type=float, default=0, help="seconds a restarted fake server needs before it listens")
 p.add_argument("--timeout", type=float, default=8, help="client gives up after this many seconds")
 p.add_argument("--sessions", type=int, default=40, help="number of conversations the prompts belong to")
+p.add_argument("--gate", choices=("on", "off"), default=""); p.add_argument("--long", type=float, default=0, help="share of requests with a long prompt")
+p.add_argument("--long-words", type=int, default=6000); p.add_argument("--per-word", type=float, default=0, help="fake server: seconds to read one prompt word"); p.add_argument("--block", action="store_true", help="fake server: reading a prompt stops its other answers")
 p.add_argument("--tag", default=""); p.add_argument("--rep", type=int, default=0)
 p.add_argument("--out", default="", help="append the result to this file"); p.add_argument("--logs", default="logs")
 argv = sys.argv[1:]; cut = argv.index("--") if "--" in argv else len(argv)
@@ -33,10 +36,12 @@ REAL = a.engine == "real"; ports = real.PORTS if REAL else [a.port + i for i in 
 urls = [f"http://127.0.0.1:{x}" for x in ports]; seen_by_router = list(urls)
 proxy = real.Proxy(a.port + 5, ports[0]) if REAL and a.fault == "cut" else None      # a real server is cut from outside
 if proxy: seen_by_router[0] = f"http://127.0.0.1:{a.port + 5}"
+behind = list(seen_by_router); gates = [a.port + 11 + i for i in range(4)] if a.gate else []
+if a.gate: seen_by_router = [f"http://127.0.0.1:{x}" for x in gates]
 model = "m" if REAL else "fake"; rng = random.Random(a.rep)
 
 if REAL and a.fault not in ("none", "hang", "slow", "cut", "restart", "frozen"): sys.exit("this fault only exists on the fake servers")
-for x in (a.port, *([] if REAL else ports), a.port + 50):      # never talk to somebody else's server
+for x in (a.port, *([] if REAL else ports), *gates, a.port + 50):      # never talk to somebody else's server
     with socket.socket() as probe:
         if probe.connect_ex(("127.0.0.1", x)) == 0: sys.exit(f"port {x} is already in use, pick another --port")
 
@@ -46,22 +51,21 @@ def router_cmd():
             "--policy", a.policy, "--prometheus-port", str(a.port + 50), *extra]
 def start_worker(i, boot=0):
     if REAL: return real.Server(ports[i])
-    return subprocess.Popen([sys.executable, str(HERE / "worker.py"), str(ports[i]), a.engine, str(boot)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = dict(os.environ, PER_WORD=str(a.per_word), BLOCK="1" if a.block else "")
+    return subprocess.Popen([sys.executable, str(HERE / "worker.py"), str(ports[i]), a.engine, str(boot)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 async def one(s, rows, phase, i):
     t = time.monotonic(); r = dict(phase=phase, at=t, why="", first=None); sess = rng.randrange(a.sessions)
-    base = f"http://127.0.0.1:{a.port}" if a.router != "direct" else urls[i % 4]
+    base = f"http://127.0.0.1:{a.port}" if a.router != "direct" else seen_by_router[i % 4]
     prompt = f"conversation {sess:04d} " * 20 + f"turn {i}"
+    if a.long and phase != "probe" and rng.random() < a.long: r["long"] = True; prompt = " ".join(str(rng.randrange(1000)) for _ in range(a.long_words))
     try:
         async with s.post(base + "/v1/chat/completions", json=dict(model=model, stream=True, max_tokens=20, ignore_eos=True, messages=[dict(role="user", content=prompt)]), timeout=aiohttp.ClientTimeout(total=a.timeout)) as resp:
-            if resp.status != 200: r["why"] = f"http {resp.status}"
-            else:
-                buf = ""
-                async for chunk in resp.content.iter_any():
-                    if r["first"] is None: r["first"] = time.monotonic() - t
-                    buf += chunk.decode()
-                if '"error"' in buf: r["why"] = "error in stream"
-                elif "[DONE]" not in buf or not REAL and buf.count('"delta"') < 20: r["why"] = "cut, no error"
+            text = ""
+            async for chunk in resp.content.iter_any():
+                if r["first"] is None: r["first"] = time.monotonic() - t
+                text += chunk.decode()
+            r["why"] = counting.verdict(resp.status, text, REAL)
     except asyncio.TimeoutError: r["why"] = "timeout"
     except aiohttp.ClientError as e: r["why"] = "cut, " + type(e).__name__
     r["took"] = time.monotonic() - t; rows.append(r)
@@ -69,8 +73,10 @@ async def one(s, rows, phase, i):
 async def main():
     pathlib.Path(a.logs).mkdir(exist_ok=True)
     name = "-".join(str(x) for x in (a.router, a.version, a.engine, a.policy, a.fault, a.tag, a.rep) if x != "")
-    procs = [start_worker(i) for i in range(4)]; log = open(f"{a.logs}/{name}.txt", "w"); rp = None
+    procs = [start_worker(i) for i in range(4)]; log = open(f"{a.logs}/{name}.txt", "w"); rp = gp = None
     res = dict(router=a.router, version=a.version, engine=a.engine, policy=a.policy, fault=a.fault, tag=a.tag, rep=a.rep, timeout=a.timeout, rate=a.rate, secs=a.secs, extra=" ".join(extra))
+    if a.gate: res["gate"] = a.gate
+    if a.long: res.update(long=a.long, long_words=a.long_words, per_word=a.per_word, block=a.block)
     try:
         async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0)) as s:
             async def stats(down=()): return [x.stats() for x in procs] if REAL else [dict(served=0) if u in down else await (await s.get(u + "/stats")).json() for u in urls]
@@ -91,6 +97,7 @@ async def main():
                 try: await stats(); break
                 except aiohttp.ClientError: await asyncio.sleep(.1)
             if proxy: await proxy.start()
+            if a.gate: gp = subprocess.Popen([sys.executable, str(HERE / "gate.py"), str(gates[0]), *behind], env=dict(os.environ, MODE=a.gate), stdout=log, stderr=log); await asyncio.sleep(1.5)
             start = [x["served"] for x in await stats()]
             if a.router != "direct": rp = subprocess.Popen(router_cmd(), stdout=log, stderr=log)
             end = time.monotonic() + 90; i = 0      # ready once every server has been given a request
@@ -128,29 +135,29 @@ async def main():
             elif REAL and a.fault == "hang": procs[0].signal(signal.SIGCONT, "engine")
             elif REAL and a.fault == "slow": slowing.cancel(); procs[0].signal(signal.SIGCONT, "engine")
             elif a.fault in BY_REQUEST: await s.post(urls[0] + "/fault", json=dict(mode="ok"))
-            await asyncio.gather(*await send("after", a.after)); end_stats = await stats()
-            d = [r for r in rows if r["phase"] == "fault"]; good = sorted(r["took"] for r in d if not r["why"]); why = {}
-            for r in d:
-                if r["why"]: why[r["why"]] = why.get(r["why"], 0) + 1
-            bad = sum(why.values()); pre = [r for r in rows if r["phase"] == "before" and r["why"]]
-            lost = [r["at"] - t_on for r in d if r["why"]]
-            def first(phase): v = sorted(r["first"] for r in rows if r["phase"] == phase and not r["why"]); return round(v[len(v) // 2], 3) if v else None
-            res.update(sent=len(d), failed=bad, why=why, last_failed_at=round(max(lost), 1) if lost else None,
-                failed_last_10s=sum(x > a.secs - 10 for x in lost),
-                to_bad=None if a.fault == "restart" else now[0]["served"] - before[0]["served"], p50=round(good[len(good) // 2], 3) if good else None,
-                p99=round(good[int(len(good) * .99)], 3) if good else None, over_1s=sum(x > 1 for x in good),
-                before_failed=sum(r["at"] < t_on - 1 for r in pre), caught=sum(r["at"] >= t_on - 1 for r in pre),
-                after_failed=sum(1 for r in rows if r["phase"] == "after" and r["why"]), after_to_bad=end_stats[0]["served"] - (0 if a.fault == "restart" and not REAL else now[0]["served"]),
-                lag_max=round(max(lag), 3), first_before=first("before"), first_fault=first("fault"), health=health, gauges=gauges, asked=now[1]["asked"])
+            async def back(t0=time.monotonic(), base=now[0]["served"] if not (a.fault == "restart" and not REAL) else 0):      # seconds until the broken server gets traffic again
+                while True:
+                    try:
+                        if (await stats())[0]["served"] >= base + 3: return round(time.monotonic() - t0, 1)
+                    except aiohttp.ClientError: pass
+                    await asyncio.sleep(.25)
+            returning = asyncio.create_task(back())
+            await asyncio.gather(*await send("after", a.after)); end_stats = await stats(); returning.cancel()
+            res.update(counting.summary(rows, t_on, a.secs))
+            res.update(to_bad=None if a.fault == "restart" else now[0]["served"] - before[0]["served"], after_to_bad=end_stats[0]["served"] - (0 if a.fault == "restart" and not REAL else now[0]["served"]),
+                back_after=returning.result() if returning.done() and not returning.cancelled() else None, lag_max=round(max(lag), 3), health=health, gauges=gauges, asked=now[1]["asked"])
+            if gp:
+                async with s.get(seen_by_router[1] + "/gate") as x: res["gate_events"] = [[round(e["at"] - t_on, 1), e["server"], e["what"]] for e in await x.json()]
             return res
     finally:
-        if rp: rp.terminate()
+        for x in (rp, gp):
+            if x: x.terminate()
         if REAL:
             for x in procs:
                 x.signal(signal.SIGCONT); x.ready()     # leave them working for the next run
             procs = []
         for x in procs: x.kill()
-        for x in [*procs, *([rp] if rp else [])]:
+        for x in [*procs, *(x for x in (rp, gp) if x)]:
             try: x.wait(10)
             except subprocess.TimeoutExpired: x.kill()
 line = json.dumps(asyncio.run(main())); print(line)
