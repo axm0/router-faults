@@ -20,6 +20,7 @@ import aiohttp
 from aiohttp import web
 
 HOP = {"host", "connection", "keep-alive", "transfer-encoding", "content-length", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate"}
+ANSWERS = ("/completions", "/messages", "/responses", "/generate")      # a router also asks /render and /tokenize, which work while the engine is stuck
 
 class Server:
     def __init__(self, url):
@@ -69,7 +70,7 @@ def app_for(gate, s, session):
         if r.path == "/gate": return web.json_response(gate.events)
         body = await r.read(); key = object(); end = None; judged = False
         if gate.on and r.method == "POST":
-            try: judged = bool(json.loads(body).get("stream"))
+            try: judged = r.path.endswith(ANSWERS) and bool(json.loads(body).get("stream"))
             except (ValueError, AttributeError): pass
             if judged:
                 end = gate.admit(s, key, len(body))

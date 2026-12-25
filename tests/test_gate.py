@@ -66,6 +66,7 @@ def test_the_real_program(fault):
             for _ in range(100):
                 try: assert [(await get(s, u + "/health"))[0] for u in url] == [200] * 4; break
                 except (aiohttp.ClientError, AssertionError): await asyncio.sleep(.1)
+            assert (await post(s, url[0] + "/v1/chat/completions/render", CHAT))[0] == 403
             assert [counting.verdict(*await one(i)) for i in range(4)] == [""] * 4      # untouched on the way through
             await post(s, f"http://127.0.0.1:{base}/fault", dict(mode="hang")) if fault == "hang" else ps[0].send_signal(signal.SIGSTOP)
             async def peers():
@@ -74,6 +75,8 @@ def test_the_real_program(fault):
             stuck = await asyncio.gather(*[one(0) for _ in range(4)]); took = asyncio.get_running_loop().time() - t
             assert [x[0] for x in stuck] == [503] * 4 and .9 < took < 3                 # let go, not left to time out
             t = asyncio.get_running_loop().time(); assert (await one(0))[0] == 503 and asyncio.get_running_loop().time() - t < .5      # refused at once
+            await asyncio.sleep(2.2); assert (await post(s, url[0] + "/v1/chat/completions/render", CHAT))[0] == 503      # not an answer, so it must not use up the probe
+            assert [e["what"] for e in json.loads((await get(s, url[1] + "/gate"))[1])] == ["out"]
             await post(s, f"http://127.0.0.1:{base}/fault", dict(mode="ok")) if fault == "hang" else ps[0].send_signal(signal.SIGCONT)
             await asyncio.sleep(2.2); assert counting.verdict(*await one(0)) == ""      # the probe is an ordinary request and succeeds
             assert [counting.verdict(*x) for x in await asyncio.gather(*[one(0) for _ in range(4)])] == [""] * 4
