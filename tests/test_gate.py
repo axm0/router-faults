@@ -34,8 +34,12 @@ def test_at_most_half_go_out():
     w = World(n=1); [w.ask(w.s[0]) for _ in range(5)]; w.run(10, alive=()); assert not w.what()
 
 def test_a_long_prompt_gets_more_time():
-    w = World(); w.ask(w.s[0], 24000); [w.ask(w.s[0]) for _ in range(4)]; w.run(4.9); assert not w.what()      # 2 + 24 * 0.125 = 5 seconds
+    w = World(); w.ask(w.s[0], 24000); [w.ask(w.s[0], 0) for _ in range(4)]; w.run(4.9); assert not w.what()      # 2 + 24 * 0.125 = 5 seconds
     w.run(.3); assert w.what() == [(0, "out")]
+
+def test_two_long_prompts_get_the_time_of_both():
+    w = World(); [w.ask(w.s[0], 24000) for _ in range(2)]; [w.ask(w.s[0], 0) for _ in range(4)]; w.run(7.9); assert not w.what()
+    w.run(.4); assert w.what() == [(0, "out")]
 
 def test_one_probe_brings_it_back():
     w = World(); [w.ask(w.s[0]) for _ in range(3)]; w.run(2.2); [w.g.gone(w.s[0], k) for k in (1, 2, 3)]

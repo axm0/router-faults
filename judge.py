@@ -12,7 +12,8 @@ round_robin, 600 requests at 20 a second, 3 runs of everything, on fake servers 
  5. Long prompts that take an honest 3 seconds to the first token, also when they hold up the server's other answers: same as 4.
 Not judged, only reported: "on" (the router's breaker left at 60 seconds, a pilot run needed 33 seconds to bring the server back), prompts that take
 9 seconds and hold up the server (longer than the gate allows for, so it is expected to do harm), 2 requests a second, and cache_aware.
-A pilot of one run each was done first to see that the parts work together. It is not in the results.
+A pilot of one run each was done first and is not in the results. It led to one change before any counted run: the gate's patience counted only the
+longest waiting prompt. Two long ones in a row then looked like a hang, two healthy servers were taken out, and 229 of 600 requests failed.
 """
 import collections, json, statistics, sys
 

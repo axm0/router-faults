@@ -44,6 +44,7 @@ def test_hang_keeps_health_good_and_the_counts_frozen():
             assert (await get(s, "/health"))[0] == 200 and before == await running(s) == "3.0"
             assert (await get(s, "/health_generate?timeout_s=0.2"))[0] == 503
             assert all(isinstance(x, asyncio.TimeoutError) for x in await asyncio.gather(*busy, return_exceptions=True))
+            await asyncio.sleep(.2); assert await running(s) == "3.0"      # nobody waits any more, and the count still has not moved
             await post(s, "/fault", dict(mode="ok")); assert counting.verdict(*await post(s, "/v1/chat/completions", CHAT)) == ""
     asyncio.run(go())
 

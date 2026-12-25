@@ -8,8 +8,8 @@ A server is taken out when all of this is true:
   - it has sent no token at all to anyone for that long,
   - another server has sent one in that time,
   - at least half of the servers would still be in.
-Patience is WAIT seconds (2) plus PER_KB seconds (0.125) for every 1000 bytes of the longest waiting request, because a long prompt is
-honestly slow. That allows for a server that reads about 2,000 tokens a second.
+Patience is WAIT seconds (2) plus PER_KB seconds (0.125) for every 1000 bytes in all the requests waiting there, because long prompts are
+honestly slow and may be read one after another. That allows for a server that reads about 2,000 tokens a second.
 Requests that got no token yet are answered with 503, so the router tries them on another server. Nothing was sent to the client, so
 nothing is sent twice. While a server is out it answers 503 at once, except to one request every RETRY seconds (5). If that one gets a token,
 the server is back in. Requests without "stream" are passed on but not judged: they show nothing until they are finished.
@@ -31,7 +31,7 @@ class Gate:
         self.servers = [Server(u) for u in urls]; self.on, self.wait, self.per_kb, self.count, self.retry, self.clock = on, wait, per_kb, count, retry, clock
         self.events = []
     def note(self, s, what): self.events.append(dict(at=self.clock(), server=self.servers.index(s), what=what))
-    def patience(self, s): return self.wait + self.per_kb * max((n for _, n, _ in s.waiting.values()), default=0) / 1000
+    def patience(self, s): return self.wait + self.per_kb * sum(n for _, n, _ in s.waiting.values()) / 1000
 
     def admit(self, s, key, size):
         """May this request go to the server? Returns the event that ends its wait, or None for no."""
