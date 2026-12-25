@@ -1,0 +1,8 @@
+{"server": "stock", "version": "0.35.0", "/v1/chat/completions/render": 403, "/v1/completions/render": 403, "/tokenize": 200, "/v1/chat/completions": 200}
+{"server": "scaleout", "version": "0.35.0", "/v1/chat/completions/render": 200, "/v1/completions/render": 200, "/tokenize": 200, "/v1/chat/completions": 200}
+{"at": 0, "stopped": "engine", "health": 200, "generate": 503, "gauges": [3, 0]}
+{"at": 0, "stopped": "worker", "health": 200, "generate": 503, "gauges": [3, 0]}
+{"at": 300, "stopped": "worker", "health": "refused", "generate": "refused", "gauges": "refused"}
+{"killed": "engine", "at": 0.0, "health": 200}
+{"killed": "engine", "at": 0.2, "health": 503}
+{"killed": "engine", "at": 4.0, "health": "refused"}

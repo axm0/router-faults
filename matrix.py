@@ -4,11 +4,12 @@ python matrix.py run NAME=smg:/path/to/smg NAME=vllm:/path/to/vllm-router ...   
 python matrix.py checks NAME=... the extra runs that test the conclusions (TAGS="long health" picks some of them)
 python matrix.py table | short
 """
-import collections, json, os, pathlib, queue, subprocess, sys, threading
+import collections, json, os, pathlib, queue, subprocess, sys, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = os.environ.get("OUT", str(HERE / "results.jsonl")); JOBS = int(os.environ.get("JOBS", 3)); REPS = int(os.environ.get("REPS", 3)); PORT = int(os.environ.get("PORT", 9000)); TAGS = os.environ.get("TAGS", "").split()
-POLICIES = ("round_robin", "power_of_two", "cache_aware"); FAULTS = ("none", "hang", "frozen", "slow", "cut", "error", "restart")
+STOP = time.monotonic() + 60 * float(os.environ.get("MINUTES", 1e6))      # start no new run after this
+TWO = ("round_robin", "cache_aware"); BOOT = os.environ.get("BOOT", "20"); POLICIES = ("round_robin", "power_of_two", "cache_aware"); FAULTS = ("none", "hang", "frozen", "slow", "cut", "error", "restart")
 HEALTH = "--health-check-endpoint /health_generate --health-check-interval-secs 5 --health-check-timeout-secs 3 --health-failure-threshold 2"
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
@@ -31,6 +32,11 @@ CHECKS = [
     ("poll1", "smg", "vllm", ("power_of_two",), "hang", "", "--load-monitor-interval 1"),
     ("retry", "both", "vllm", ("power_of_two",), "error", "--warm 2 --secs 5 --after 1", ""),
     ("half", "both", "vllm", ("round_robin",), "cut-half", "", ""),
+    # real servers and the fake ones with the same speed and traffic; only run when named in TAGS, with JOBS=1 for the real ones
+    # The same traffic as the main table on a graphics card, 4 requests a second on the CPU. FIRST and GAP give the fake ones the same speed.
+    *[(kind + where, "vllm", eng, TWO, f, rate + (f" --after 60 --boot {BOOT}" if f == "restart" else ""), "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm")) for f in ("none", "hang", "frozen", "slow", "restart")],
+    *[(kind + where, "both", eng, TWO, "cut", rate, "") for where, rate in (("", "--rate 4"), ("-gpu", "")) for kind, eng in (("real", "real"), ("twin", "vllm"))],
+    *[(tag, "vllm", eng, ("cache_aware",), f, "", "") for tag, eng in (("real-gpu-scaleout", "real"), ("twin-gpu-scaleout", "vllm-scaleout")) for f in ("none", "hang", "frozen")],
     ("cb3", "both", "vllm", ("round_robin",), "cut", "", "--cb-failure-threshold 3"),
 ]
 def key(r): return tuple(r[k] for k in ("version", "engine", "policy", "fault", "tag", "rep"))
@@ -43,12 +49,13 @@ def run(kind, builds):
             todo.append(("direct", "", "", "vllm", "round_robin", "none", "", rep, "", ""))
             todo += [(r, v, b, "vllm", pol, f, "", rep, "", "") for f in FAULTS for pol in POLICIES for v, r, b in builds]
         else:
-            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if not TAGS or tag in TAGS for pol in pols for v, r, b in builds if who in ("both", r)]
+            todo += [(r, v, b, e, pol, f, tag, rep, o, x) for tag, who, e, pols, f, o, x in CHECKS if (tag in TAGS if TAGS else not tag.startswith(("real", "twin"))) for pol in pols for v, r, b in builds if who in ("both", r)]
     done = {key(r) for r in load() if "error" not in r}
     todo = [t for t in todo if (t[1], t[3], t[4], t[5], t[6], t[7]) not in done]; q = queue.Queue(); [q.put(t) for t in todo]
     print(len(todo), "runs to do", flush=True)
     def lane(n):
         while True:
+            if time.monotonic() > STOP: return
             try: r, v, b, e, pol, f, tag, rep, o, x = q.get_nowait()
             except queue.Empty: return
             c = [sys.executable, str(HERE / "run.py"), "--router", r, "--version", v, "--engine", e, "--policy", pol, "--fault", f, "--tag", tag,
