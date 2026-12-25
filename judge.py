@@ -44,7 +44,7 @@ def judge(rows, out=print):
                 if len(on) < 3 or len(base) < 3: say(None if not n else False, f"{name}: runs are missing"); continue
                 bad, was = [r["failed"] for r in on], [r["failed"] for r in base]; add = statistics.median(r["first_fault"] for r in on) - statistics.median(r["first_fault"] for r in base)
                 good = not outs(on) and max(bad) <= max(was) and (n != 3 or max(bad) == 0 and (kind == "mitreal" or add <= .010))
-                say(good if n else None, f"{n or ' '}. {name}: taken out {outs(on)} times, failed {span(bad)}, without the gate {span(was)}, median first token {1000 * add:+.0f} ms")
+                say(good if n else None, f"{f'{n}.' if n else '  '} {name}: taken out {outs(on)} times, failed {span(bad)}, without the gate {span(was)}, median first token {1000 * add:+.0f} ms")
             for arm, fault, pol in (("-rate2", "hang", "round_robin"), ("", "hang", "cache_aware"), ("", "frozen", "cache_aware")):
                 on, base = get("on5" + arm, fault, pol), get("default" + arm, fault, pol)
                 if on and base: say(None, f"   {where}, {arm[1:] or pol}, {fault}: failed {span([r['failed'] for r in on])}, without {span([r['failed'] for r in base])}, over 1 s {span([r['over_1s'] for r in on])}, without {span([r['over_1s'] for r in base])}")
