@@ -5,7 +5,7 @@ Runs real LLM request routers in front of four model servers, breaks one server,
 Tested: SMG 1.18.0 and main `7d1f72bc`, vLLM router 0.1.18.1 and main `44aecf3`.
 
 ## In short
-With default settings both routers keep sending a hung server its share of the requests. A health check that they already have fixes most of that, if it asks the right address often enough. I also wrote a small proxy, the gate. It **failed the rule it had to pass** (28 of 30 points), and it is not the better choice for most people.
+With default settings both routers keep sending a hung server its share of the requests. A health check that they already have stops most of that, if it asks the right address often enough. This is shown for one kind of hang, where the whole engine process stops. I also wrote a small proxy, the gate. It **failed the rule it had to pass** (28 of 30 points), and it is not the better choice for most people.
 
 One of four servers hung or frozen for 30 seconds, 7 billion parameter model, a graphics card per server, both routers, 3 runs of each:
 
@@ -21,13 +21,16 @@ One of four servers hung or frozen for 30 seconds, 7 billion parameter model, a 
 | Failed at 90% load, of 1,350 | 337 to 338 | 147 to 321 | 223 to 706 | 261 to 696 | 460 to 538 |
 | Extra program to run | no | no | no | no | yes |
 
-The rule was fixed before the runs and judges the gate, against the default and the 5 second check. The 1 second checks are not part of it, they were added afterwards. At 20 requests a second (the first three rows) the 5 second check and the gate were run again next to them, with about the same result as in the judged runs. The slowest 1% is of the answers that came.
+The rule was fixed before the runs and judges the gate, against the default and the 5 second check. The 1 second checks are not part of it, they were added afterwards. At 20 requests a second (the first three rows) the 5 second check and the gate were run again next to them, with about the same result as in the judged runs. The rows with a load mix runs from different hours: the 1 second checks ran 4 to 5 hours after the rest, on the same computer, when it was less busy. The slowest 1% is of the answers that came.
 
-- **Start with the 1 second check:** `--health-check-endpoint /health_generate --health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2 --cb-timeout-duration-secs 5`. It gets most of what the gate gets, brings the server back sooner, and answers don't take longer than with the 5 second check. Out after 1 failure loses fewer, but then a single lost check is enough. No healthy server was taken out with either, not even with far more load than the servers can carry. The table has the hang at one fixed moment between two checks. Over other moments it was 5 to 10 failed with one failure and 11 to 15 with two.
+- **For a hang like this one, start with the 1 second check:** `--health-check-endpoint /health_generate --health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2`. It prevents most of what the gate prevents, brings the server back sooner, and its slowest 1% of answers is about the same as with the 5 second check. Out after 1 failure loses fewer, but then a single lost check is enough. The table has the hang at one fixed moment between two checks. Over other moments it was 5 to 10 failed with one failure and 11 to 15 with two. My runs also had `--cb-timeout-duration-secs 5`, which the gate needs. It did nothing here, see below.
+- **Its limits, read in the source and not measured:**
+  - The engine answers `/health_generate` between two steps, and when it is busy it does not run the model for it (`vllm/v1/engine/core.py`). So an engine that keeps going round and produces nothing would pass. The hang here stops the whole engine process, which this check sees best.
+  - A step that takes longer than the timeout looks like a failure. No healthy server was taken out here, not even with far more load than the servers can carry. But by default vLLM reads at most 2,048 prompt tokens per step on a card of this size, about 0.4 seconds here. On most cards with 70 GB or more it is 8,192 or 16,384. Find out how long your longest step takes before you use 1 second.
+  - Neither router limits how many servers a check takes out. If all fail it at once, every request gets a 503. The gate stops at half of them.
 - **The gate only where even those few failed requests matter**, at up to 70% load and with short prompts. It can move waiting requests to another server, a check cannot. The price: those requests wait, one more program can fail, and with prompts of about 16,000 bytes and clients that give up after 8 seconds it never acts.
-- At 90% load three servers cannot carry the traffic, and nothing here works well. The gate is worse than doing nothing, and on SMG the 1 second check was too in 2 of 6 runs.
+- At 90% load three servers cannot carry the traffic, and nothing here works well. The gate is worse than doing nothing on both routers. On SMG so is every check, in all 9 runs, if the failures just after the recovery are counted too.
 - Nothing here helps a slow server or saves answers that are already streaming.
-- A limit of the check, read in the source of vLLM and not measured: the engine answers `/health_generate` between two steps, and when it is busy it does not run the model for it (`vllm/v1/engine/core.py`). An engine that keeps going round and produces nothing would pass. The hang here stops the whole engine process, which this check sees best.
 
 ## The faults
 Each copies something from a bug report (links in `run.py`). One of the reports for `hang` comes from reading the source, the others from running servers:
@@ -112,38 +115,15 @@ There are three versions, and **none passed its whole rule**. The rule for each 
 ### Version 3, with a 7 billion parameter model and a card per server
 Four vLLM 0.35.0 servers with Qwen2.5-7B-Instruct, each with its own RTX PRO 4000 Blackwell (24 GB), on a rented computer. I ran nothing else there, but its load went up to 66.1 at times, so others were probably on it too. The sender was never more than 0.04 seconds late. round_robin, main builds, 210 runs, none cut off or left out. Without a fault they answer 50 requests a second for the four servers, the load levels below are shares of that. The longest prompts were 3,900 words (15,212 tokens), which one server reads in 2.89 to 2.95 seconds.
 
-**Version 3 failed its rule. It passed 28 of 30 points**, and one failed point is enough:
+**Version 3 failed its rule. It passed 28 of 30 points**, and one failed point is enough. The two are prompts that hold up the server, and a slow server.
 
-| Rule | What | vLLM router | SMG |
-|---|---|---|---|
-| 1 | hang | pass | pass |
-| 2 | hang, back | pass | pass |
-| 1 | frozen | pass | pass |
-| 2 | frozen, back | pass | pass |
-| 5 | long prompts | pass | pass |
-| 6 | 50% load, hang | pass | pass |
-| 6 | 50% load, hang, back | pass | pass |
-| 6 | 50% load, no fault | pass | pass |
-| 6 | 70% load, hang | pass | pass |
-| 6 | 70% load, hang, back | pass | pass |
-| 6 | 70% load, no fault | pass | pass |
-| 6 | 90% load, no fault | pass | pass |
-| 3 | no fault | pass | pass |
-| 5 | prompts that hold up the server | fail | pass |
-| 4 | slow | fail | pass |
+On both routers it passed `hang`, `frozen`, no fault and long prompts, and at 50 and 70% load `hang` and no fault. At 90% only no fault is judged, and it passed. `python judge.py cards` prints every point.
 
 Both misses are on the vLLM router, and in neither did the gate take a server out:
 - Prompts that hold up the server: 36 of 600 failed in the worst run with the gate, 35 without. The rule compares worst with worst, so one request decides it, and chance alone can. That was known when the rule was written.
 - Slow: in one of 3 runs 13 requests failed with the gate, none without. On SMG it was the other way round, 10 in one run without it. They are requests to the slow server that just missed the 8 seconds.
 
-Failed requests, 3 runs each, at 20 requests a second:
-
-| Fault | Router | Default | `/health_generate` every 5 s | Gate 3 | Back after, gate 3 |
-|---|---|---:|---:|---:|---:|
-| `hang` | vLLM router | 150 | 50 to 51 | 0 | 8.3 s |
-| `hang` | SMG | 150 | 51 | 0 | 8 to 8.5 s |
-| `frozen` | vLLM router | 150 | 51 | 0 | 7.8 s |
-| `frozen` | SMG | 150 | 50 to 51 | 0 | 7.5 to 7.8 s |
+At 20 requests a second, `hang` and `frozen`, both routers, 3 runs each: with default settings 150 of 600 failed, with the 5 second check 50 to 51, with the gate 0. The server got traffic again after 7.5 to 8.5 s with the gate. The table further down has the same settings again, by router.
 
 A hung server at higher load, share of the requests that failed. The last column is what the gate adds to the first token when nothing is broken:
 
@@ -157,6 +137,8 @@ A hung server at higher load, share of the requests that failed. The last column
 | 90%, 45 a second | SMG | 25% | 23 to 23.8% | 39.7 to 39.9% | 10.3 s | +1 ms |
 
 ![A hung server, by load](graphs/by-load.png)
+
+The graph and the tables count requests sent while the server was stuck. On SMG at 90% load more failed after that, see below.
 
 **At 90% load the gate loses more than doing nothing.** Three servers cannot carry it. The rule does not judge this case, because that was clear before the runs.
 
@@ -178,7 +160,7 @@ Long prompts and no fault. No server was taken out. Failed requests:
 ### Against the best settings the routers have, added after the plan
 279 extra runs on the same computer, decided after the plan and partly after its first results were seen. They are not part of the verdict. The question: does the gate beat the best that the routers can do themselves? For most cases it does not.
 
-The checks ask `/health_generate` every second, give up after 1 second and have the breaker time of 5 seconds that the gate also gets. Failed requests, 3 runs each. At higher load the 5 second check and the gate are from the judged runs:
+The checks ask `/health_generate` every second, give up after 1 second and have the breaker time of 5 seconds that the gate also gets. The 5 second check keeps the default of 60. That changes nothing here: no breaker opened in any of the 258 runs with a check (router logs). Failed requests, 3 runs each. At higher load the 5 second check and the gate are from the judged runs:
 
 | Hung server | Router | Every 5 s | Every 1 s, 2 failures | Every 1 s, 1 failure | Gate 3 | Back after, 1 failure | Back after, gate 3 |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -193,11 +175,12 @@ The checks ask `/health_generate` every second, give up after 1 second and have 
 | `hang`, 90% load | vLLM router | 147 to 149 | 223 to 257 | 261 to 282 | 460 to 485 | 0.5 to 0.8 s | 5.3 to 5.5 s |
 | `hang`, 90% load | SMG | 310 to 321 | 280 to 706 | 294 to 696 | 536 to 538 | 0.8 to 1 s | 10.3 s |
 
-- **At 90% load:** three servers cannot carry it. On the vLLM router the 5 second check did best, 147 to 149 of 1,350 failed, then the 1 second one with 223 to 282, then default settings with 337 to 338, and the gate was worst with 460 to 485. On SMG the 1 second check lost 280 to 706, the 5 second one 310 to 321, the gate 536 to 538, and in 7 of 9 runs with a check another 99 to 275 failed after the server was back. SMG has its own protection against busy servers, which looks every 10 seconds. In the two worst runs it sent everything to the one server that was not marked as busy (seen in its log).
+- **At 90% load:** three servers cannot carry it. On the vLLM router the 5 second check did best, 147 to 149 of 1,350 failed, then the 1 second one with 223 to 282 (probably because the other three are overloaded sooner), then default settings with 337 to 338, and the gate was worst with 460 to 485. On SMG the 1 second check lost 280 to 706, the 5 second one 310 to 321, the gate 536 to 538, and in 7 of 9 runs with a check another 99 to 275 failed after the server was back. With those, every one of the 9 lost more than default settings, 399 to 706.
+- **Why SMG swings at 90% load:** it marks a server as busy when 8 requests wait there, looks every 10 seconds, and avoids marked servers. In all 9 runs with a check there was a time when only one server in use was not marked, so it got everything: 3 to 8 seconds in 7 runs, 10 seconds in the two worst (router logs). With default settings no server was marked.
 - **Hang at other moments:** the hang always began at about the same moment between two checks. 24 more runs moved it over the whole second and changed its length: 5 to 10 failed with one failure and 11 to 15 with two, traffic again after 0.8 to 1.5 s.
 - **Hangs of random length with the gate**, 23.4 to 39.9 seconds, 6 runs each: traffic again after a time that varied a lot, vLLM router 0.8 to 8.3 s and SMG 0.5 to 8.3 s. So its "back after" depends on where in its 5 seconds the server recovers.
 
-Is the fast check too eager? Failed requests over all runs, and how often a healthy server was taken out:
+Is the fast check too eager? Failed requests over all runs, and how often a healthy server was taken out. Default and gate 3 are from the judged runs:
 
 | Traffic | Router | Runs | Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Taken out, 2 failures | Taken out, 1 failure | Taken out, gate 3 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -268,7 +251,7 @@ Where it hurts or does not help:
 ## What it means
 **Looks like a bug**
 1. vLLM router, cache_aware (its default policy), no fault needed: with a stock vLLM server it does not keep a conversation on one server. It asks `/render` for tokens and falls back to `/tokenize` on 404, 405 or 501 (`src/backend/preprocess.rs:619`). Since v0.32 vLLM answers 403 there unless started with `--enable-scale-out`, so the fallback is skipped and requests go by load alone. With tools it also happened when the server answered 404. The docs mention `--enable-scale-out` for `kv_aware`, not here. Not reported as far as I could find. Adding 403 to that list fixes chat and `/v1/completions` but not chat with tools. Open PR [#538](https://github.com/vllm-project/router/pull/538) fixes all three (3 runs each).
-1. vLLM router, `cut`: the circuit breaker never opens for a server that drops streams. Reported as [#788](https://github.com/vllm-project/router/issues/788). A stream that hits `--request-timeout-secs` is not counted either. With that set to 3, a hung vLLM server still cost 150 requests, and 23 to 24 on SMG.
+1. vLLM router, `cut`: the circuit breaker never opens for a server that drops streams. I reported it as [#788](https://github.com/vllm-project/router/issues/788). A stream that hits `--request-timeout-secs` is not counted either. With that set to 3, a hung vLLM server still cost 150 requests, and 23 to 24 on SMG.
 1. vLLM router, `frozen` with cache_aware: one frozen server makes every request to the healthy servers about a second slower. The router asks all servers to turn the prompt into tokens and waits for the slowest, up to `--prefix-preparation-timeout-ms` (1000). Only the deadline is documented. With 50 no request took over a second. It ends once health checks drop the server, after 176 seconds by default.
 1. vLLM router, `error` and `restart` with power_of_two: a retry can go back to the server that just failed, because a server that fails at once always looks idle. Small: 1 failed request in 2 of 12 short runs. SMG skips servers it already tried and had none in 12.
 
@@ -285,30 +268,28 @@ The low cache_aware numbers for the vLLM router come from the first point: it wa
 - Real SGLang was not run. Its rows come from a fake server that copies its source code.
 - The router tables with real vLLM come from one tiny model, four servers on one graphics card and few CPU cores. Only the runs around the gate had a larger model, a card per server and more load, and only with round_robin. 7 billion parameters is still small. power_of_two and `error` ran on fake servers only.
 - Four servers, short answers of 20 tokens, requests at an even pace. With one of ten servers stuck, or with bursts, the numbers are different. Three runs of the same traffic show that a number is stable, not how it varies between kinds of traffic.
-- Version 3 was only tried on fake servers, not judged there. It was written after a trial with the larger model showed that version 2 stops working at higher load.
-- The 1 second check was added after the first judged results were seen, and no rule was set for it. At higher load and with long prompts it is compared with judged runs from hours earlier on the same computer.
-- An engine that keeps looping without producing anything was not tried. The 1 second check should miss it.
-- That a healthy server was never taken out holds for these prompts and this card. A single step that takes longer than a second would count as a failed check.
+- Version 3 was only tried on fake servers, not judged there. It was written after a trial on fake servers showed that version 2 stops working at higher load.
+- The 1 second check was added after the first judged results were seen, and no rule was set for it. At higher load and with long prompts it is compared with judged runs from 4 to 5 hours earlier on the same computer. Its load was at most 9.2 then, and up to 66.1 before. Where judged runs of a hang had both a high and a low load, they agree.
 - `cut` breaks every stream. The real report was about 250 in 12 hours, and at that rate neither breaker would open.
 - No prefill/decode split, no gRPC. The gate was not compared with LiteLLM, Envoy, NVIDIA Dynamo or SMG over gRPC.
 
 ## Where it ran
 The runs with Qwen2.5-7B: a rented computer with four RTX PRO 4000 Blackwell and 32 processor cores. `results-cards.jsonl` has the judged ones, `results-cards-extra.jsonl` those added later, `results-cards-measured.jsonl` the capacity.
 
-Everything else: Ubuntu 24.04 under WSL2, 6 of 24 threads, on a computer busy with other jobs, so only trust latency where the repeats agree. For version 2 of the gate, and for both versions on real vLLM, the 6 threads were reserved. A vLLM server was missing in 3 series of those runs, I don't know why. The runs it hit were not counted and were repeated. Raw results: `results.jsonl` (fake), `results-real.jsonl` (`real` rows, and `twin` rows for the fake server at the same speed), `results-affinity.jsonl` (conversations), `results-mitigation*.jsonl` (the gate), `results-delay.jsonl` (its delay on a quiet Mac), `results-probe.jsonl` (one stuck real server), `results-mac.jsonl` (a check on a Mac, 1 run each). `python check_readme.py` checks every number on this page against them.
+Everything else: Ubuntu 24.04 under WSL2, 6 of 24 threads, on a computer busy with other jobs, so only trust latency where the repeats agree. For version 2 of the gate, and for both versions on real vLLM, the 6 threads were reserved. A vLLM server was missing in 3 series of those runs, I don't know why. The runs it hit were not counted and were repeated. Raw results: `results.jsonl` (fake), `results-real.jsonl` (`real` rows, and `twin` rows for the fake server at the same speed), `results-affinity.jsonl` (conversations), `results-mitigation*.jsonl` (the gate), `results-delay.jsonl` (its delay on a quiet Mac), `results-probe.jsonl` (one stuck real server), `results-mac.jsonl` (a check on a Mac, 1 run each). `python check_readme.py` checks the measured numbers on this page against them, except those from the router logs, which are too large to keep here.
 
 ## Run it
 ```
 uv sync --locked
 uv run pytest -q
-python run.py --router smg --bin /path/to/smg --policy round_robin --fault hang
-python matrix.py run smg-main=smg:/path/to/smg vllm-main=vllm:/path/to/vllm-router
-python matrix.py checks smg-main=smg:/path/to/smg vllm-main=vllm:/path/to/vllm-router
-python matrix.py table
-python affinity.py /path/to/vllm-router 9000 403
-VLLM=/path/to/vllm MODEL=/path/to/model bash real.sh affinity vllm-main=/path/to/vllm-router
-python judge.py 2
-python judge.py cards
-python graphs.py
+uv run python run.py --router direct --fault hang      # no router needed: 150 of 600 fail
+uv run python judge.py cards
+uv run python run.py --router smg --bin /path/to/smg --policy round_robin --fault hang
+OUT=mine.jsonl uv run python matrix.py run smg-main=smg:/path/to/smg vllm-main=vllm:/path/to/vllm-router
+OUT=mine.jsonl uv run python matrix.py checks smg-main=smg:/path/to/smg vllm-main=vllm:/path/to/vllm-router
+OUT=mine.jsonl uv run python matrix.py table
+uv run python affinity.py /path/to/vllm-router 9000 403
+VLLM=/path/to/vllm MODEL=/path/to/model PY="uv run python" OUT=mine-affinity.jsonl bash real.sh affinity vllm-main=/path/to/vllm-router
+uv run python graphs.py
 ```
-The tests need no router and no graphics card, and `tests/break_it.py` breaks the code on purpose to show that they notice. Exact versions and commits are in `pyproject.toml`. The first lines of `real.sh` and `pod.sh` show how to run the real servers.
+Without `OUT` the finished runs in this repository are skipped, so nothing runs. The tests need no router and no graphics card, and `tests/break_it.py` breaks the code on purpose to show that they notice. Exact versions and commits are in `pyproject.toml`. The first lines of `real.sh` and `pod.sh` show how to run the real servers.

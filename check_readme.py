@@ -1,4 +1,4 @@
-"""Checks every number in README.md against the raw results. Fails if one is wrong, or if one is neither measured nor listed under SETTINGS.
+"""Checks the measured numbers in README.md against the raw results. Fails if one is wrong, or if one is neither measured nor listed under SETTINGS.
 
 python check_readme.py
 """
@@ -63,8 +63,8 @@ def card_facts():
     step = [r for r in load("results-cards-measured.jsonl")]; cap = step[-1]["capacity"]; words = [r for r in step if r.get("words") == step[-1]["words"] and "tokens" in r][-1]
     out.append(f"its load went up to {max(r['load'] for r in rows)} at times"); out.append(f"The sender was never more than {max(r['lag_max'] for r in rows):.2f} seconds late. round_robin")
     out.append(f"{len(rows)} runs"); out.append(f"{words['words']:,} words ({words['tokens']:,} tokens), which one server reads in {span(words['first_token'])} seconds"); out.append(f"{cap} requests a second for the four servers")
-    for fault in ("hang", "frozen"):
-        for v, name in two: x = get("pod1-v3", v, fault); out.append(f"| `{fault}` | {name} | {f(get('pod1-default', v, fault))} | {f(get('pod1-health', v, fault))} | {f(x)} | {f(x, 'back_after')} s |")
+    a, b, c = (pick(rows, 3, tag=f"pod1-{arm}", version=tuple(v for v, _ in two), fault=("hang", "frozen"), engine="real") for arm in ("default", "health", "v3"))
+    out.append(f"with default settings {f(a)} of 600 failed, with the 5 second check {f(b)}, with the gate {f(c)}. The server got traffic again after {f(c, 'back_after')} s with the gate")
     for l in (50, 70, 90):
         for v, name in two:
             a, b, c = (get(f"pod3-{arm}-load{l}", v, "hang") for arm in ("default", "health", "v3")); d, e = (get(f"pod3-{arm}-load{l}", v) for arm in ("v3", "default")); assert {r["rate"] for r in a + b + c + d + e} == {round(cap * l / 100)}
@@ -81,7 +81,8 @@ def card_facts():
     verdict = {}      # (point, router) -> pass or fail, in the order the judge prints them
     for l in passed + failed: _, n, v, what = re.match(r"(\w+)\s+(\d)\. ([\w-]+), (.*?): ", l).groups(); verdict.setdefault((n, what + (", back" if "traffic again" in l else "")), {})[v] = l[:4].lower()
     assert all(len(x) == 2 for x in verdict.values()), verdict
-    out += [f"| {n} | {what} | {x['vllm-main']} | {x['smg-main']} |" for (n, what), x in verdict.items()]
+    assert {(what, v) for (_, what), x in verdict.items() for v in x if x[v] == "fail"} == {("prompts that hold up the server", "vllm-main"), ("slow", "vllm-main")}, verdict
+    step_secs = 2048 * sorted(words["first_token"])[len(words["first_token"]) // 2] / words["tokens"]; out.append(f"2,048 prompt tokens per step on a card of this size, about {step_secs:.1f} seconds here")
     p99 = lambda arm: span(r["p99"] for v, _ in two for fault in ("hang", "frozen") for r in get(f"pod1-{arm}", v, fault)); over = lambda arm: span(r["over_1s"] for v, _ in two for fault in ("hang", "frozen") for r in get(f"pod1-{arm}", v, fault))
     out.append(f"{over('v3')} of 600 took over a second, and the slowest 1% took {p99('v3')} seconds or more. With the health check it was {over('health')} and {p99('health')}")
     caught = [r["caught"] for v, _ in two for fault in ("hang", "frozen") for r in get("pod1-v3", v, fault)] ; out.append(f"{span(caught)} answers per run that were already streaming")
@@ -104,9 +105,9 @@ def extra_facts():
         if l < 90: row(f"Slowest 1% of the answers at {l}% load", [span(round(r["p99"], 1) for r in y) + " s" for y in x])
         else:
             at = {(name, v): [r for r in y if r["version"] == v] for name, y in zip(("base", "slow5", "fast2", "fast1", "v3"), x) for v in vs}; q = lambda name, v, k="failed": f(at[name, v], k)
-            out.append(f"On the vLLM router the 5 second check did best, {q('slow5', 'vllm-main')} of 1,350 failed, then the 1 second one with {f(at['fast2', 'vllm-main'] + at['fast1', 'vllm-main'])}, then default settings with {q('base', 'vllm-main')}, and the gate was worst with {q('v3', 'vllm-main')}")
+            out.append(f"On the vLLM router the 5 second check did best, {q('slow5', 'vllm-main')} of 1,350 failed, then the 1 second one with {f(at['fast2', 'vllm-main'] + at['fast1', 'vllm-main'])} (probably because the other three are overloaded sooner), then default settings with {q('base', 'vllm-main')}, and the gate was worst with {q('v3', 'vllm-main')}")
             out.append(f"On SMG the 1 second check lost {f(at['fast2', 'smg-main'] + at['fast1', 'smg-main'])}, the 5 second one {q('slow5', 'smg-main')}, the gate {q('v3', 'smg-main')}")
-            quick = at["fast2", "smg-main"] + at["fast1", "smg-main"]; out.append(f"too in {sum(r['failed'] > max(z['failed'] for z in at['base', 'smg-main']) for r in quick)} of {len(quick)} runs")
+            whole = [r["failed"] + r["after_failed"] for n_ in ("slow5", "fast2", "fast1") for r in at[n_, "smg-main"]]; assert min(whole) > max(r["failed"] + r["after_failed"] for r in at["base", "smg-main"]); out.append(f"every one of the {len(whole)} lost more than default settings, {span(whole)}"); out.append(f"in all {len(whole)} runs, if the failures just after")
             tail = [r["after_failed"] for n_ in ("slow5", "fast2", "fast1") for r in at[n_, "smg-main"]]; out.append(f"in {sum(t > 0 for t in tail)} of {len(tail)} runs with a check another {span(t for t in tail if t)} failed after the server was back"); assert not any(r["after_failed"] for r in at["v3", "smg-main"])
     # every arm next to each other. The gate, the default and the 5 second check at higher load and with long prompts come from the judged runs.
     for fault in ("hang", "frozen"):
@@ -131,6 +132,7 @@ def extra_facts():
     for v, name in two: out.append(f"{name} {back(many[v])}")
     out.append(f"Over other moments it was {f(hit['fast1'])} failed with one failure and {f(hit['fast2'])} with two")
     out.append(f"{len(hit['fast1'] + hit['fast2'])} more runs moved it")
+    out.append(f"Its load was at most {max(r['load'] for r in rows)} then, and up to {max(r['load'] for r in main)} before"); out.append(f"any of the {sum('--health-check-endpoint' in r['extra'] for r in rows + main)} runs with a check")
     out.append(f"{fmt(min(r['secs'] for r in many['smg-main']))} to {fmt(max(r['secs'] for r in many['smg-main']))} seconds")
     return out
 
@@ -220,12 +222,14 @@ SETTINGS = ["vLLM 0.35.0", "SMG 1.18.0 and main `7d1f72bc`, vLLM router 0.1.18.1
     "Ubuntu 24.04 under WSL2, 6 of 24 threads", "1 run each",
     # the runs with a card per server: how they were set up
     "vLLM 0.35.0, and the ones", "7 billion parameter model.", "7 billion parameter model, a graphics card", "hung or frozen for 30 seconds", "both routers, 3 runs of each", "Check every 5 s | Every 1 s, out after 2 failures | Every 1 s, out after 1 | Gate 3 |", "The 1 second checks are not", "the 5 second check and the gate were run again", "against the default and the 5 second check",
-    "Start with the 1 second check", "--health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2 --cb-timeout-duration-secs 5", "than with the 5 second check", "Out after 1 failure loses fewer", "at up to 70% load and with short prompts", "prompts of about 16,000 bytes and clients that give up after 8 seconds",
-    "- At 90% load three servers cannot", "on SMG the 1 second check was", "The slowest 1% is of the answers", "Versions 1 and 2 ran at", "version 2 at 70% load above", "- The 1 second check was added", "The 1 second check should miss it", "**Version 3", "### Version 3, with a 7 billion parameter model", "Qwen2.5-7B-Instruct, each with its own RTX PRO 4000 Blackwell (24 GB)", "Default | Gate 3 | Default, all runs | Gate 3, all runs |", "**At 90% load the gate loses more",
+    "start with the 1 second check", "--health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2`", "as with the 5 second check", "the 1 second checks ran 4 to 5 hours after", "70 GB or more it is 8,192 or 16,384", "its slowest 1% of answers", "before you use 1 second", "gets a 503", "at 50 and 70% load `hang`", "At 90% only no fault", "Out after 1 failure loses fewer", "at up to 70% load and with short prompts", "prompts of about 16,000 bytes and clients that give up after 8 seconds",
+    "- At 90% load three servers cannot", "The slowest 1% is of the answers", "Versions 1 and 2 ran at", "version 2 at 70% load above", "- The 1 second check was added", "judged runs from 4 to 5 hours earlier", "**Version 3", "### Version 3, with a 7 billion parameter model", "Qwen2.5-7B-Instruct, each with its own RTX PRO 4000 Blackwell (24 GB)", "Default | Gate 3 | Default, all runs | Gate 3, all runs |", "**At 90% load the gate loses more",
     "missed the 8 seconds", "give up after 1 second and have the breaker time of 5 seconds", "the 5 second check and the gate are from the judged runs", "| Every 5 s | Every 1 s, 2 failures | Every 1 s, 1 failure | Gate 3 | Back after, 1 failure | Back after, gate 3 |", "- **At 90% load:** three", "looks every 10 seconds", "6 runs each: traffic", "where in its 5 seconds",
     "| Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Taken out, 2 failures | Taken out, 1 failure | Taken out, gate 3 |", "That includes 90% load", "with 1 failure allowed", "every prompt has about 16,000 bytes, 3 requests a second, 90 requests per run", "clients that give up after 8 seconds are gone", "| Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Runs in which",
     "`--request-timeout-secs 3` with the breaker at 5 seconds, not 60", "loses more than with 60", "### Versions 1 and 2", "**Do not use version 2.**", "Above about 8,000 bytes of prompts a second", "Every fault lasted 30 seconds", "Two finished runs of version 1", "Other version 1 runs", "are 20 tokens long", "default of 60 seconds, which", "7 billion parameters is still small", "answers of 20 tokens", "- Version 3 was only tried", "that version 2 stops working at higher load",
-    "The runs with Qwen2.5-7B: a rented computer with four RTX PRO 4000 Blackwell and 32 processor cores", "gives up after 60 seconds, as many do", "| Policy | smg-main, 8 s | smg-main, 60 s | vllm-main, 8 s | vllm-main, 60 s |", "0.27, but there", "/health_generate --health-check-interval-secs 1", "gate gets, brings the server back sooner, and", "about 16,000 bytes and clients", "LiteLLM has a limit", "vLLM answers 200 before the first token", "the vLLM router's own `--request-timeout-secs 3` was enough", "Gate 3 | Back after, gate 3 | Added delay |", "Gate 3 | Back after, gate 3 |", "version 3 exists", "version 3 needed anything"]
+    "The runs with Qwen2.5-7B: a rented computer with four RTX PRO 4000 Blackwell and 32 processor cores", "gives up after 60 seconds, as many do", "| Policy | smg-main, 8 s | smg-main, 60 s | vllm-main, 8 s | vllm-main, 60 s |", "0.27, but there", "/health_generate --health-check-interval-secs 1", "The 5 second check keeps the default of 60",
+    # from the router logs, which are not in the repository
+    "**Why SMG swings at 90% load:** it marks a server as busy when 8 requests wait there", "In all 9 runs with a check there was", "3 to 8 seconds in 7 runs, 10 seconds in the two worst", "Default and gate 3 are from the judged runs", "On SMG at 90% load more failed after that", "about 16,000 bytes and clients", "LiteLLM has a limit", "vLLM answers 200 before the first token", "the vLLM router's own `--request-timeout-secs 3` was enough", "Gate 3 | Back after, gate 3 | Added delay |", "Gate 3 | Back after, gate 3 |", "version 3 exists", "version 3 needed anything"]
 
 def main(path=HERE / "README.md"):
     text = pathlib.Path(path).read_text(); left = re.sub(r"```.*?```", " ", text, flags=re.S); bad = []
