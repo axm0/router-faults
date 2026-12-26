@@ -27,7 +27,7 @@ def gate_facts():
                 get = lambda rows, arm: pick(rows, 3, tag=f"{kind}-{arm}", version=v, fault=fault, policy=RR)
                 out.append(f"| `{fault}` | {name} | {where} | {f(get(two, 'default'))} | {f(get(two, 'health'))} | {f(get(one, 'on5'))} | {f(get(two, 'v2'))} | {f(get(two, 'v2'), 'back_after')} s |")
     stuck = dict(fault=("hang", "frozen"), policy=RR); lost = [r["caught"] for rows, tag in ((new, "mit-v2"), (real, "mitreal-v2")) for r in pick(rows, 3, tag=tag, **stuck)]
-    out.append(f"{span(lost)} in each run of version 2")
+    out.append(f"{span(lost)} in each run of version 2"); out.append(f"The {span(lost)} per run are few only")
     a, b = (pick(rows, 3, tag=tag, **stuck) for rows, tag in ((new, "mit-req3"), (real, "mitreal-req3"))); assert {r["back_after"] for r in a + b} == {None}
     out.append(f"`--request-timeout-secs 3` alone lost {f(a)} ({f(b)} on real vLLM)")
     delay = load("results-delay.jsonl"); m = lambda tag: {round(1000 * r["first_fault"]) for r in pick(delay, 3, tag=tag)}; assert len(m("delay-on")) == len(m("delay-none")) == 1
@@ -53,6 +53,99 @@ def gate_facts():
     tokens = {round(r["prompt_tokens"] / r["requests"], -2) for r in a + b}; assert tokens == {4400}
     out.append(f"about 4,400 tokens a stock server found {cached(a)}% in its cache and took {at(a)} s, `--enable-scale-out` found {cached(b)}% and took {at(b)} s")
     return out
+
+def card_facts():
+    """The section about the 7 billion parameter model with a card per server. All counts are requests of a run's 30 seconds with the fault, lowest to highest run."""
+    import judge
+    rows = load("results-cards.jsonl"); out = []; two = (("vllm-main", "vLLM router"), ("smg-main", "SMG")); f = lambda x, k="failed": span(r[k] for r in x); pc = lambda x: span(round(100 * r["failed"] / r["sent"], 1) for r in x)
+    get = lambda tag, v, fault="none", n=3: pick(rows, n, tag=tag, version=v, fault=fault, engine="real"); mid = lambda x: sorted(r["first_fault"] for r in x)[len(x) // 2]
+    outs = lambda x: sum(e[2] == "out" for r in x for e in r["gate_events"]); add = lambda a, b: round(1000 * (mid(a) - mid(b)))
+    step = [r for r in load("results-cards-measured.jsonl")]; cap = step[-1]["capacity"]; words = [r for r in step if r.get("words") == step[-1]["words"] and "tokens" in r][-1]
+    out.append(f"its load went up to {max(r['load'] for r in rows)} at times"); out.append(f"The sender was never more than {max(r['lag_max'] for r in rows):.2f} seconds late. round_robin")
+    out.append(f"{len(rows)} runs"); out.append(f"{words['words']:,} words ({words['tokens']:,} tokens), which one server reads in {span(words['first_token'])} seconds"); out.append(f"{cap} requests a second for the four servers")
+    for fault in ("hang", "frozen"):
+        for v, name in two: x = get("pod1-v3", v, fault); out.append(f"| `{fault}` | {name} | {f(get('pod1-default', v, fault))} | {f(get('pod1-health', v, fault))} | {f(x)} | {f(x, 'back_after')} s |")
+    for l in (50, 70, 90):
+        for v, name in two:
+            a, b, c = (get(f"pod3-{arm}-load{l}", v, "hang") for arm in ("default", "health", "v3")); d, e = (get(f"pod3-{arm}-load{l}", v) for arm in ("v3", "default")); assert {r["rate"] for r in a + b + c + d + e} == {round(cap * l / 100)}
+            out.append(f"| {l}%, {round(cap * l / 100)} a second | {name} | {pc(a)}% | {pc(b)}% | {pc(c)}% | {f(c, 'back_after')} s | {add(d, e):+} ms |"); assert not outs(d)
+    old = [r for v, _ in two for r in get("pod3-v2-load70", v, "hang")]; out.append(f"Version 2 at 70% load: taken out {outs(old)} times in {len(old)} runs, {pc(old)}% failed")
+    for tag, name, n in (("-longblock", "3 second prompts, 2% of requests", 6), ("-long", "1,800 word prompts, 10% of requests", 3)):
+        for v, router in two: a, b = (get(f"pod2-{arm}{tag}", v, n=n) for arm in ("v3", "default")); out.append(f"| {name} | {router} | {n} | {f(b)} | {f(a)} | {sum(r['failed'] for r in b)} | {sum(r['failed'] for r in a)} |"); assert not outs(a)
+    d = [add(get("pod4-v3", v), get("pod4-default", v)) for v, _ in two]; out.append(f"no fault: it added {span(d)} ms")
+    slow = [r for v, _ in two for r in get("pod5-v3", v, "slow")]; assert not outs(slow)
+    lines = []; assert not judge.judge_cards(rows, lines.append); failed = [l for l in lines if l.startswith("FAIL") and l != "FAIL"]; passed = [l for l in lines if l.startswith("PASS")]
+    out.append(f"It passed {len(passed)} of {len(passed) + len(failed)} points"); out.append(f"({len(passed)} of {len(passed) + len(failed)} points)"); assert len(failed) == 2 and all("vllm-main" in l and "taken out 0 times" in l for l in failed)
+    a, b = (max(r["failed"] for r in get(f"pod2-{arm}-longblock", "vllm-main", n=6)) for arm in ("v3", "default")); out.append(f"{a} of 600 failed in the worst run with the gate, {b} without")
+    a, b, c, d = (sorted(r["failed"] for r in get(f"pod5-{arm}", v, "slow")) for v in ("vllm-main", "smg-main") for arm in ("v3", "default")); assert a[:2] == [0, 0] and b == [0, 0, 0] == c and d[:2] == [0, 0]; out.append(f"in one of 3 runs {a[2]} requests failed with the gate, none without. On SMG it was the other way round, {d[2]} in one run without it")
+    verdict = {}      # (point, router) -> pass or fail, in the order the judge prints them
+    for l in passed + failed: _, n, v, what = re.match(r"(\w+)\s+(\d)\. ([\w-]+), (.*?): ", l).groups(); verdict.setdefault((n, what + (", back" if "traffic again" in l else "")), {})[v] = l[:4].lower()
+    assert all(len(x) == 2 for x in verdict.values()), verdict
+    out += [f"| {n} | {what} | {x['vllm-main']} | {x['smg-main']} |" for (n, what), x in verdict.items()]
+    p99 = lambda arm: span(r["p99"] for v, _ in two for fault in ("hang", "frozen") for r in get(f"pod1-{arm}", v, fault)); over = lambda arm: span(r["over_1s"] for v, _ in two for fault in ("hang", "frozen") for r in get(f"pod1-{arm}", v, fault))
+    out.append(f"{over('v3')} of 600 took over a second, and the slowest 1% took {p99('v3')} seconds or more. With the health check it was {over('health')} and {p99('health')}")
+    caught = [r["caught"] for v, _ in two for fault in ("hang", "frozen") for r in get("pod1-v3", v, fault)] ; out.append(f"{span(caught)} answers per run that were already streaming")
+    s = [r["failed"] for v, _ in two for r in get("pod5-default", v, "slow")]; out.append(f"a server 20 times slower: {span(r['failed'] for r in slow)} of 600 failed with it and {span(s)} without")
+    return out
+
+def extra_facts():
+    """The runs added after the plan: the routers' own strongest settings and what a review asked for. Never judged."""
+    rows = load("results-cards-extra.jsonl"); main = load("results-cards.jsonl"); cap = load("results-cards-measured.jsonl")[-1]["capacity"]; two = (("vllm-main", "vLLM router"), ("smg-main", "SMG")); out = [f"{len(rows)} extra runs"]; f = lambda x, k="failed": span(r[k] for r in x)
+    get = lambda tag, v, fault="hang", n=3, rows=rows: pick(rows, n, tag=tag, version=v, fault=fault, engine="real")
+    def back(x): v = [r["back_after"] for r in x if r["back_after"] is not None]; return "no traffic" if not v else span(v) + " s" + (f", {len(x) - len(v)} without" if len(v) < len(x) else "")
+    healthy = lambda x: sum(s != (0 if r["fault"] in ("hang", "frozen") else None) for r in x for _, s in r["taken_out"])
+    # the summary at the top: hang and frozen, both routers together
+    vs = tuple(v for v, _ in two); both = lambda arm: get(f"extra1-{arm}", vs, ("hang", "frozen")); base = pick(main, 3, tag="pod1-default", version=vs, fault=("hang", "frozen")); arms = [base, *(both(a) for a in ("slow5", "fast2", "fast1", "v3"))]
+    row = lambda name, cells: out.append(f"| {name} | " + " | ".join(cells) + " |")
+    row("Failed, of 600", [f(x) for x in arms]); row("Server gets traffic again after", ["-"] + [f(x, "back_after") + " s" for x in arms[1:]]); row("Answers that took over a second", [f(x, "over_1s") for x in arms])
+    for n, l in ((7, 50), (3, 70), (8, 90)):
+        x = [get(t, vs, rows=q) for t, q in ((f"pod3-default-load{l}", main), (f"pod3-health-load{l}", main), (f"extra{n}-fast2-load{l}", rows), (f"extra{n}-fast1-load{l}", rows), (f"pod3-v3-load{l}", main))]; assert len({r["sent"] for y in x for r in y}) == 1
+        row(f"Failed at {l}% load, of {x[0][0]['sent']:,}", [f(y) for y in x])
+        if l < 90: row(f"Slowest 1% of the answers at {l}% load", [span(round(r["p99"], 1) for r in y) + " s" for y in x])
+        else:
+            at = {(name, v): [r for r in y if r["version"] == v] for name, y in zip(("base", "slow5", "fast2", "fast1", "v3"), x) for v in vs}; q = lambda name, v, k="failed": f(at[name, v], k)
+            out.append(f"On the vLLM router the 5 second check did best, {q('slow5', 'vllm-main')} of 1,350 failed, then the 1 second one with {f(at['fast2', 'vllm-main'] + at['fast1', 'vllm-main'])}, then default settings with {q('base', 'vllm-main')}, and the gate was worst with {q('v3', 'vllm-main')}")
+            out.append(f"On SMG the 1 second check lost {f(at['fast2', 'smg-main'] + at['fast1', 'smg-main'])}, the 5 second one {q('slow5', 'smg-main')}, the gate {q('v3', 'smg-main')}")
+            quick = at["fast2", "smg-main"] + at["fast1", "smg-main"]; out.append(f"too in {sum(r['failed'] > max(z['failed'] for z in at['base', 'smg-main']) for r in quick)} of {len(quick)} runs")
+            tail = [r["after_failed"] for n_ in ("slow5", "fast2", "fast1") for r in at[n_, "smg-main"]]; out.append(f"in {sum(t > 0 for t in tail)} of {len(tail)} runs with a check another {span(t for t in tail if t)} failed after the server was back"); assert not any(r["after_failed"] for r in at["v3", "smg-main"])
+    # every arm next to each other. The gate, the default and the 5 second check at higher load and with long prompts come from the judged runs.
+    for fault in ("hang", "frozen"):
+        for v, name in two: out.append(f"| `{fault}`, 20 a second | {name} | " + " | ".join(f(get(f"extra1-{a}", v, fault)) for a in ("slow5", "fast2", "fast1", "v3")) + f" | {back(get('extra1-fast1', v, fault))} | {back(get('extra1-v3', v, fault))} |")
+    for n, l in ((7, 50), (3, 70), (8, 90)):
+        for v, name in two: out.append(f"| `hang`, {l}% load | {name} | " + " | ".join(f(x) for x in (get(f"pod3-health-load{l}", v, rows=main), get(f"extra{n}-fast2-load{l}", v), get(f"extra{n}-fast1-load{l}", v), get(f"pod3-v3-load{l}", v, rows=main))) + f" | {back(get(f'extra{n}-fast1-load{l}', v))} | {back(get(f'pod3-v3-load{l}', v, rows=main))} |")
+    # without a hang: what a check costs that is too eager. Failed requests over all runs, and how often a healthy server was taken out
+    for tag, name, n in (("-longblock", "3 second prompts", 6), ("-long", "1,800 word prompts", 3)):
+        for v, router in two:
+            base, gate = (get(f"pod2-{a}{tag}", v, "none", n, main) for a in ("default", "v3")); x2, x1 = (get(f"extra2-{a}{tag}", v, "none", n) for a in ("fast2", "fast1"))
+            out.append(f"| {name}, no fault | {router} | {n} | " + " | ".join(str(sum(r["failed"] for r in x)) for x in (base, x2, x1, gate)) + f" | {healthy(x2)} | {healthy(x1)} | {sum(e[2] == 'out' for r in gate for e in r['gate_events'])} |")
+    calm = [r for r in rows if r["fault"] == "none" and "error" not in r and "-long" not in r["tag"] and not r["tag"].startswith("extra11-")]; out.append(f"short prompts and no fault, {len(calm)} runs: {sum(r['failed'] for r in calm)} failed, healthy servers taken out {healthy(calm)} times")
+    busy = [r for v, _ in two for r in get("extra11-fast1-busy", v, "none")]; out.append(f"90% load with the 3 second prompts, {len(busy)} runs: healthy servers taken out {healthy(busy)} times")
+    hit = {a: [r for v in vs for r in rows if r["tag"].startswith(f"extra10-{a}-") and r["version"] == v and "error" not in r] for a in ("fast1", "fast2")}; assert {len(x) for x in hit.values()} == {12}
+    out.append(f"{f(hit['fast1'])} failed with one failure and {f(hit['fast2'])} with two, traffic again after {f(hit['fast1'] + hit['fast2'], 'back_after')} s")
+    slow = [r for a in ("fast1", "fast2") for v, _ in two for r in get(f"extra9-{a}", v, "slow")]; out.append(f"Slow server: {f(slow)} of 600 failed with the fast check")
+    c = get("extra1-canary", "vllm-main"); out.append(f"`--worker-canary-interval-secs 1` lost {f(c)} of 600")
+    for t in (8, 60):
+        for v, name in two: x = [get(f"extra4-{a}-client{t}", v) for a in ("default", "fast2", "fast1", "v3")]; out.append(f"| {t} s | {name} | " + " | ".join(f(y) for y in x) + f" | {sum(any(e[2] == 'out' and e[1] == 0 for e in r['gate_events']) for r in x[3])} of 3 |")
+    for v, name in two: x = get("extra5-req3cb5", v); out.append(f"{name} {f(x)}, {back(x)}")
+    many = {v: [r for r in rows if r["tag"].startswith("extra6-") and r["version"] == v and "error" not in r] for v, _ in two}; assert {len(x) for x in many.values()} == {6} and not any(r["failed"] for x in many.values() for r in x)
+    for v, name in two: out.append(f"{name} {back(many[v])}")
+    out.append(f"Over other moments it was {f(hit['fast1'])} failed with one failure and {f(hit['fast2'])} with two")
+    out.append(f"{len(hit['fast1'] + hit['fast2'])} more runs moved it")
+    out.append(f"{fmt(min(r['secs'] for r in many['smg-main']))} to {fmt(max(r['secs'] for r in many['smg-main']))} seconds")
+    return out
+
+def old_facts():
+    """What else the older runs show: waiting, slow servers, a more patient client."""
+    f, new, real, first = load("results.jsonl"), load("results-mitigation-v2.jsonl"), load("results-mitigation-real.jsonl"), load("results-real.jsonl"); out = []; stuck = dict(fault=("hang", "frozen"), policy="round_robin"); g = lambda rows, k: span(r[k] for r in rows)
+    for pol in ("round_robin", "power_of_two", "cache_aware"): out.append(f"| {pol} | " + " | ".join(g(pick(f, 3, tag=t, fault="hang", policy=pol, version=v, engine="vllm"), "failed") for v in ("smg-main", "vllm-main") for t in ("", "client60")) + " |")
+    out.append(f"{g(pick(f, 3, tag='', fault='restart'), 'caught')} per `restart` run here and {g(pick(first, 3, tag='real-gpu', fault='restart'), 'caught')} on real vLLM")
+    gate, health = pick(new, 3, tag="mit-v2", **stuck), pick(new, 3, tag="mit-health", **stuck); r1 = lambda rows: span(round(r["p99"], 1) for r in rows)
+    assert {round(r["p99"], 2) for r in health} == {.27} or span(round(r["p99"], 2) for r in health) == "0.27", health
+    out.append(f"{g(gate, 'over_1s')} of 600 took over a second on fake servers, and the slowest 1% took {r1(gate)} seconds or more. With the health check it was 0.27, but there {g(health, 'failed')} failed. On real vLLM the slowest 1% took {r1(pick(real, 3, tag='mitreal-v2', **stuck))} seconds or more")
+    assert {r["failed"] for r in real if r.get("fault") == "slow" and "error" not in r} == {150}; out.append("On real vLLM 150 of 600 requests to a server 20 times slower failed with it and without it")
+    sg = pick(f, 3, tag="reqtimeout", version="vllm-main", engine="sglang"); out.append(f"lost {g(sg, 'failed')} of 600 to a hung SGLang server ({g(sg, 'over_1s')} took over a second)")
+    x = [r for rows in (new, real) for r in pick(rows, 3, tag=("mit-v2", "mitreal-v2", "mitreal-on5"), **stuck)]; probes = [[e[0] for e in r["gate_events"] if e[2] == "probe"] for r in x]
+    out.append(f"{span(round(p[1] - p[0], 1) for p in probes)} seconds apart"); return out
 
 def verdicts(version):
     import judge
@@ -115,7 +208,7 @@ def facts():
     out.append(f"did not stop, {so(pick(f, 3, tag='long', fault='hang', engine='vllm') + pick(f, 3, tag='long', fault='cut', version='vllm-main'))} of 2600 failed.")
     out.append(f"stopped after {span(round(r['last_failed_at']) for r in pick(f, 3, tag='long', fault='frozen', policy=RR) + pick(f, 3, tag='long', engine='sglang'))} seconds")
     out.append(f"SMG lost {c('failed', 'long', 'smg-main', fault='cut')} to `cut`.")
-    out += gate_facts()
+    out += gate_facts() + card_facts() + extra_facts() + old_facts()
     # what one stuck real server says
     assert {r["server"]: r["/v1/chat/completions/render"] for r in probe if "server" in r} == dict(stock=403, scaleout=200)
     return out
@@ -123,8 +216,16 @@ def facts():
 # numbers that are choices, versions or names, not measurements
 SETTINGS = ["vLLM 0.35.0", "SMG 1.18.0 and main `7d1f72bc`, vLLM router 0.1.18.1 and main `44aecf3`", "| smg-1.18.0 | smg-main | vllm-0.1.18.1 | vllm-main |", "600 requests at 20 a second", "for 30 seconds", "after 8 seconds",
     "over 1 second", "3 runs each", "broken server 150 requests, so 150 means", "SmolLM2-135M", "RTX 4060 Ti and 6 CPU cores", "(0.1.18.1 gave the same picture)", "Conversations of 10 turns", "404, 405 or 501",
-    "Since v0.32 vLLM answers 403", "Adding 403", "answered 404", "(1000)", "`/health` said 200", "every 5 seconds", "Every 5 seconds", "`/health_generate` every 5 s |", "Gate 1 | Gate 2 | Back after, gate 2", "Version 1:", "Version 2 also", "(2 seconds, more", "get a 503", "600 requests, round_robin", "says 200, so", "more than 10 ms between runs", "Version 1 also met", "Prompts that take 9 seconds to read, 3 times slower", "`--cb-timeout-duration-secs 5`", "10 seconds after", "For version 2 of", "the 6 threads", "missing in 3 series", "every 10 seconds", "260 second fault", "round_robin, 3 runs", "20 requests a second", "250 in 12 hours", "HTTP 500", "answers 20 times slower",
-    "Ubuntu 24.04 under WSL2, 6 of 24 threads", "1 run each"]
+    "Since v0.32 vLLM answers 403", "Adding 403", "answered 404", "(1000)", "`/health` said 200", "every 5 seconds", "`/health_generate` every 5 s |", "Gate 1 | Gate 2 | Back after, gate 2", "Version 1:", "Version 2 also", "(2 seconds, more", "it waits 5 seconds and tries", "get a 503", "600 requests, round_robin", "says 200, so", "more than 10 ms between runs", "Version 1 also met", "Prompts that take 9 seconds to read, 3 times slower", "`--cb-timeout-duration-secs 5`", "10 seconds after", "For version 2 of", "the 6 threads", "missing in 3 series", "every 10 seconds", "260 second fault", "round_robin, 3 runs", "20 requests a second", "250 in 12 hours", "HTTP 500", "answers 20 times slower",
+    "Ubuntu 24.04 under WSL2, 6 of 24 threads", "1 run each",
+    # the runs with a card per server: how they were set up
+    "vLLM 0.35.0, and the ones", "7 billion parameter model.", "7 billion parameter model, a graphics card", "hung or frozen for 30 seconds", "both routers, 3 runs of each", "Check every 5 s | Every 1 s, out after 2 failures | Every 1 s, out after 1 | Gate 3 |", "The 1 second checks are not", "the 5 second check and the gate were run again", "against the default and the 5 second check",
+    "Start with the 1 second check", "--health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold 2 --cb-timeout-duration-secs 5", "than with the 5 second check", "Out after 1 failure loses fewer", "at up to 70% load and with short prompts", "prompts of about 16,000 bytes and clients that give up after 8 seconds",
+    "- At 90% load three servers cannot", "on SMG the 1 second check was", "The slowest 1% is of the answers", "Versions 1 and 2 ran at", "version 2 at 70% load above", "- The 1 second check was added", "The 1 second check should miss it", "**Version 3", "### Version 3, with a 7 billion parameter model", "Qwen2.5-7B-Instruct, each with its own RTX PRO 4000 Blackwell (24 GB)", "Default | Gate 3 | Default, all runs | Gate 3, all runs |", "**At 90% load the gate loses more",
+    "missed the 8 seconds", "give up after 1 second and have the breaker time of 5 seconds", "the 5 second check and the gate are from the judged runs", "| Every 5 s | Every 1 s, 2 failures | Every 1 s, 1 failure | Gate 3 | Back after, 1 failure | Back after, gate 3 |", "- **At 90% load:** three", "looks every 10 seconds", "6 runs each: traffic", "where in its 5 seconds",
+    "| Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Taken out, 2 failures | Taken out, 1 failure | Taken out, gate 3 |", "That includes 90% load", "with 1 failure allowed", "every prompt has about 16,000 bytes, 3 requests a second, 90 requests per run", "clients that give up after 8 seconds are gone", "| Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Runs in which",
+    "`--request-timeout-secs 3` with the breaker at 5 seconds, not 60", "loses more than with 60", "### Versions 1 and 2", "**Do not use version 2.**", "Above about 8,000 bytes of prompts a second", "Every fault lasted 30 seconds", "Two finished runs of version 1", "Other version 1 runs", "are 20 tokens long", "default of 60 seconds, which", "7 billion parameters is still small", "answers of 20 tokens", "- Version 3 was only tried", "that version 2 stops working at higher load",
+    "The runs with Qwen2.5-7B: a rented computer with four RTX PRO 4000 Blackwell and 32 processor cores", "gives up after 60 seconds, as many do", "| Policy | smg-main, 8 s | smg-main, 60 s | vllm-main, 8 s | vllm-main, 60 s |", "0.27, but there", "/health_generate --health-check-interval-secs 1", "gate gets, brings the server back sooner, and", "about 16,000 bytes and clients", "LiteLLM has a limit", "vLLM answers 200 before the first token", "the vLLM router's own `--request-timeout-secs 3` was enough", "Gate 3 | Back after, gate 3 | Added delay |", "Gate 3 | Back after, gate 3 |", "version 3 exists", "version 3 needed anything"]
 
 def main(path=HERE / "README.md"):
     text = pathlib.Path(path).read_text(); left = re.sub(r"```.*?```", " ", text, flags=re.S); bad = []

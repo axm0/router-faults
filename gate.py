@@ -17,7 +17,9 @@ stuck server (1 / PER_KB), it was never taken out.
 Requests that got no token yet are answered with 503, so the router tries them on another server. Nothing was sent to the client, so
 nothing is sent twice. While a server is out it answers 503 at once, except to one request every RETRY seconds (5). If that one gets a token,
 the server is back in. Requests without "stream" are passed on but not judged: they show nothing until they are finished.
-GET /gate on any port lists what happened. The idea is old, load balancers call it outlier detection. New here is judging by first tokens.
+GET /gate on any port lists what happened. The idea is old: load balancers call it
+outlier detection, and LiteLLM has a limit for the first token (stream_ttft_timeout). For most uses the router's own health check on
+/health_generate every second does nearly as well without an extra program, see the README.
 """
 import asyncio, bisect, itertools, json, os, sys, time
 import aiohttp
