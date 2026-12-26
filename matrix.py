@@ -54,6 +54,9 @@ EXTRA += [extra(4, f"{n}-client{t}", "hang", f"{o} --long 1 --long-words 2700 --
 EXTRA += [extra(5, "req3cb5", "hang", "--after 25" + QUIET, "--request-timeout-secs 3 " + CB5)]
 SECS = [37.8, 38.6, 39.9, 35.0, 25.2, 23.4]; EXTRA += [extra(6, f"v3-{s}s", "hang", f"--gate 3 --after 25 --secs {s}" + QUIET, CB5) for s in SECS]
 EXTRA += at_load(7, 50, F2) + at_load(8, 90, F2) + [extra(9, n, "slow", QUIET, x) for n, _, x in F2]
+# 10: added when the first 14 extra runs were seen. The fast check with the hang at six moments spread over its second (--warm) and of the lengths of 6, because the others always hit the same moment.
+WARM = [5, 5.17, 5.33, 5.5, 5.67, 5.83]; EXTRA += [extra(10, f"{n}-{s}s", "hang", f"--after 15 --secs {s} --warm {w}" + QUIET, x) for s, w in zip(SECS, WARM) for n, _, x in F2]
+MORE.update({f"extra10-{n}-{s}s": 1 for s in SECS for n in ("fast1", "fast2")})
 MORE.update({f"extra6-v3-{s}s": 1 for s in SECS} | {f"extra2-{n}-longblock": 6 for n in ("fast1", "fast2")})
 # tag, routers, engine, policies, fault, options for run.py, options for the router
 CHECKS = [
