@@ -30,4 +30,4 @@ case $1 in
   stop) $PY real.py stop; exit;;
 esac
 [ -x "$SMG_BIN" ] && [ -x "$VLLM_ROUTER_BIN" ] && . "$DIR/measured.env" || { echo "SMG_BIN, VLLM_ROUTER_BIN or measured.env is missing"; exit 1; }; export CAPACITY WORDS
-case $1 in 1) series stuck "pod1*";; 2) series long "pod2*";; 3) series load70 "$(load 70)";; 4) series delay "pod4*";; 5) series load50 "$(load 50)";; 6) series load90 "$(load 90)";; 7) series slow "pod5*";; extra) export OUT=results-cards-extra.jsonl; for n in ${EXTRA:-1 2 3 4 5 6 7 8 9 10}; do series extra$n "extra$n*"; done;; *) echo "no series $1"; exit 1;; esac
+case $1 in 1) series stuck "pod1*";; 2) series long "pod2*";; 3) series load70 "$(load 70)";; 4) series delay "pod4*";; 5) series load50 "$(load 50)";; 6) series load90 "$(load 90)";; 7) series slow "pod5*";; extra) export OUT=results-cards-extra.jsonl; for n in ${EXTRA:-1 2 3 4 5 6 7 8 9 10 11}; do series extra$n "extra$n*"; done;; *) echo "no series $1"; exit 1;; esac

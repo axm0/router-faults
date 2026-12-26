@@ -39,8 +39,8 @@ POD += [(f"pod4-{n}", "both", SERIES, ("round_robin",), "none", o + QUIET, x) fo
 POD += [(f"pod5-{n}", "both", SERIES, ("round_robin",), "slow", o + QUIET, x) for n, o, x in A2]
 MORE = {"pod2-default-longblock": 6, "pod2-v3-longblock": 6}      # not REPS runs
 # Extra runs on the same computer, decided after the plan and after the first four judged series were seen. Reported, never judged. They are written to results-cards-extra.jsonl.
-# The strongest settings the routers have themselves: a health check that asks for one token every second and takes a server out after one (fast1) or two (fast2) failures, with the short breaker time that the gate gets,
-# under every load and fault of the judged runs. "slow5" and "v3" repeat the 5 second check and the gate next to it, at 20 requests a second. "canary" is the vLLM router's --worker-canary-interval-secs, which only asks servers that have no requests.
+# The strongest settings the routers have themselves: a health check on /health_generate every second that takes a server out after one (fast1) or two (fast2) failures, with the short breaker time that the gate gets,
+# under every load and fault of the judged runs. "slow5" and "v3" repeat the 5 second check and the gate next to it, at 20 requests a second. /health_generate is no real request: the engine loop answers it between two steps, and only an idle engine runs the model for it (vllm/v1/engine/core.py). "canary" is the vLLM router's --worker-canary-interval-secs, which only asks servers that have no requests.
 FAST = "--health-check-endpoint /health_generate --health-check-interval-secs 1 --health-check-timeout-secs 1 --health-failure-threshold "
 F2 = (("fast1", "", FAST + "1 " + CB5), ("fast2", "", FAST + "2 " + CB5)); F4 = F2 + (("slow5", "", HEALTH), ("v3", "--gate 3", CB5)); extra = lambda n, tag, f, o, x, who="both": (f"extra{n}-{tag}", who, SERIES, ("round_robin",), f, o, x)
 EXTRA = [extra(1, n, f, o + (" --after 25" if n == "v3" else " --after 15") + QUIET, x) for f in ("hang", "frozen") for n, o, x in F4] + [extra(1, n, "none", o + QUIET, x) for n, o, x in F2]
@@ -56,6 +56,8 @@ SECS = [37.8, 38.6, 39.9, 35.0, 25.2, 23.4]; EXTRA += [extra(6, f"v3-{s}s", "han
 EXTRA += at_load(7, 50, F2) + at_load(8, 90, F2) + [extra(9, n, "slow", QUIET, x) for n, _, x in F2]
 # 10: added when the first 14 extra runs were seen. The fast check with the hang at six moments spread over its second (--warm) and of the lengths of 6, because the others always hit the same moment.
 WARM = [5, 5.17, 5.33, 5.5, 5.67, 5.83]; EXTRA += [extra(10, f"{n}-{s}s", "hang", f"--after 15 --secs {s} --warm {w}" + QUIET, x) for s, w in zip(SECS, WARM) for n, _, x in F2]
+# 11: does the fast check take out servers that are only busy? 90% load and the longest prompts, no fault. Only the most sensitive setting.
+EXTRA += [extra(11, "fast1-busy", "none", f"--words 100 --rate {round(CAP * .9)} --long .02 --long-words {WORDS}", F2[0][2])]
 MORE.update({f"extra10-{n}-{s}s": 1 for s in SECS for n in ("fast1", "fast2")})
 MORE.update({f"extra6-v3-{s}s": 1 for s in SECS} | {f"extra2-{n}-longblock": 6 for n in ("fast1", "fast2")})
 # tag, routers, engine, policies, fault, options for run.py, options for the router
