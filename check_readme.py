@@ -132,8 +132,19 @@ def extra_facts():
     for v, name in two: out.append(f"{name} {back(many[v])}")
     out.append(f"Over other moments it was {f(hit['fast1'])} failed with one failure and {f(hit['fast2'])} with two")
     out.append(f"{len(hit['fast1'] + hit['fast2'])} more runs moved it")
-    out.append(f"Its load was at most {max(r['load'] for r in rows)} then, and up to {max(r['load'] for r in main)} before"); out.append(f"any of the {sum('--health-check-endpoint' in r['extra'] for r in rows + main)} runs with a check")
+    out.append(f"Its load was at most {max(r['load'] for r in rows)} then, and up to {max(r['load'] for r in main)} before")
     out.append(f"{fmt(min(r['secs'] for r in many['smg-main']))} to {fmt(max(r['secs'] for r in many['smg-main']))} seconds")
+    return out
+
+def event_facts():
+    """The two findings from the routers' own logs."""
+    import events
+    f = events.findings(); assert f["opened"] == 0 == f["marked_by_default"] and f["others"] > 0; out = [f"no breaker opened in any of the {f['check']} runs with a check"]
+    worst = sorted(f["alone"], key=lambda k: -f["failed"][k])[:2]; rest = [k for k in f["alone"] if k not in worst]
+    first = lambda k: min(at for at, _, what, _ in f["marks"][k] if what == "busy"); spans = {tuple(x) for k in worst for x in f["alone"][k]}; assert len(spans) == 1 and len({first(k) for k in worst}) == 1; a, b, _ = spans.pop()
+    assert all(sum(m[2] == "busy" and m[0] == first(k) for m in f["marks"][k]) == 1 for k in worst)
+    out.append(f"In the two worst runs, {' and '.join(str(n) for n in sorted(f['failed'][k] for k in worst))} failed, one server was marked at second {first(worst[0])} of the fault"); out.append(f"At second {a} the marks changed places, and until second {b} only one server was left")
+    assert all(x[0] > 30 for k in rest for x in f["alone"][k]); out.append(f"In the other {len(rest)} runs with a check no server was marked before second {min(first(k) for k in rest)}, and one server alone was left only after second 30")
     return out
 
 def old_facts():
@@ -210,7 +221,7 @@ def facts():
     out.append(f"did not stop, {so(pick(f, 3, tag='long', fault='hang', engine='vllm') + pick(f, 3, tag='long', fault='cut', version='vllm-main'))} of 2600 failed.")
     out.append(f"stopped after {span(round(r['last_failed_at']) for r in pick(f, 3, tag='long', fault='frozen', policy=RR) + pick(f, 3, tag='long', engine='sglang'))} seconds")
     out.append(f"SMG lost {c('failed', 'long', 'smg-main', fault='cut')} to `cut`.")
-    out += gate_facts() + card_facts() + extra_facts() + old_facts()
+    out += gate_facts() + card_facts() + extra_facts() + event_facts() + old_facts()
     # what one stuck real server says
     assert {r["server"]: r["/v1/chat/completions/render"] for r in probe if "server" in r} == dict(stock=403, scaleout=200)
     return out
@@ -228,8 +239,7 @@ SETTINGS = ["vLLM 0.35.0", "SMG 1.18.0 and main `7d1f72bc`, vLLM router 0.1.18.1
     "| Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Taken out, 2 failures | Taken out, 1 failure | Taken out, gate 3 |", "That includes 90% load", "with 1 failure allowed", "every prompt has about 16,000 bytes, 3 requests a second, 90 requests per run", "clients that give up after 8 seconds are gone", "| Default | 1 s, 2 failures | 1 s, 1 failure | Gate 3 | Runs in which",
     "`--request-timeout-secs 3` with the breaker at 5 seconds, not 60", "loses more than with 60", "### Versions 1 and 2", "**Do not use version 2.**", "Above about 8,000 bytes of prompts a second", "Every fault lasted 30 seconds", "Two finished runs of version 1", "Other version 1 runs", "are 20 tokens long", "default of 60 seconds, which", "7 billion parameters is still small", "answers of 20 tokens", "- Version 3 was only tried", "that version 2 stops working at higher load",
     "The runs with Qwen2.5-7B: a rented computer with four RTX PRO 4000 Blackwell and 32 processor cores", "gives up after 60 seconds, as many do", "| Policy | smg-main, 8 s | smg-main, 60 s | vllm-main, 8 s | vllm-main, 60 s |", "0.27, but there", "/health_generate --health-check-interval-secs 1", "The 5 second check keeps the default of 60",
-    # from the router logs, which are not in the repository
-    "**Why SMG swings at 90% load:** it marks a server as busy when 8 requests wait there", "In all 9 runs with a check there was", "3 to 8 seconds in 7 runs, 10 seconds in the two worst", "Default and gate 3 are from the judged runs", "On SMG at 90% load more failed after that", "about 16,000 bytes and clients", "LiteLLM has a limit", "vLLM answers 200 before the first token", "the vLLM router's own `--request-timeout-secs 3` was enough", "Gate 3 | Back after, gate 3 | Added delay |", "Gate 3 | Back after, gate 3 |", "version 3 exists", "version 3 needed anything"]
+    "**Why SMG swings at 90% load:** it marks a server as busy when 8 requests wait there", "Default and gate 3 are from the judged runs", "On SMG at 90% load more failed after that", "about 16,000 bytes and clients", "LiteLLM has a limit", "vLLM answers 200 before the first token", "the vLLM router's own `--request-timeout-secs 3` was enough", "Gate 3 | Back after, gate 3 | Added delay |", "Gate 3 | Back after, gate 3 |", "version 3 exists", "version 3 needed anything"]
 
 def main(path=HERE / "README.md"):
     text = pathlib.Path(path).read_text(); left = re.sub(r"```.*?```", " ", text, flags=re.S); bad = []
