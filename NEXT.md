@@ -9,5 +9,3 @@ Everything in the README, with its raw results.
 - A larger, current model. Only the main comparison is worth repeating: default, 1 second check, gate, with a hang at 70% load and long prompts without a fault.
 - A hang in which the engine keeps looping and produces nothing. `/health_generate` should miss it, the gate should not. That is the one case where the gate could be clearly better, and it is not measured.
 - Servers joining and leaving, more than four servers, uneven traffic.
-
-Before the issue about the 403 answer is posted: look for duplicates again and repeat its steps on the newest main.
