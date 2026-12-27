@@ -80,6 +80,86 @@ class Gate:
 
 def no(why): return web.json_response(dict(error=dict(message=why, type="ServiceUnavailable", code=503)), status=503)
 
+PRELUDE = {"ping", "keepalive", "error", "response.created", "response.in_progress",
+           "response.output_item.added", "response.content_part.added",
+           "message_start", "content_block_start"}
+PRELUDE_FIELDS = {name.encode() for name in PRELUDE}
+
+
+def data_event(event):
+    """A complete SSE data event is evidence of progress, not necessarily a model token."""
+    data = []
+    for line in event.splitlines():
+        field, _, value = line.partition(b":")
+        if field == b"event" and value.strip() in PRELUDE_FIELDS:
+            return False
+        if field == b"data":
+            data.append(value)
+    payload = b"\n".join(data).strip()
+    if not payload or payload == b"[DONE]":
+        return False
+    try:
+        message = json.loads(payload)
+    except (ValueError, UnicodeError):
+        return True  # SSE also permits plain text
+    if not isinstance(message, dict):
+        return True
+    kind = message.get("type")
+    if "error" in message or (isinstance(kind, str) and kind in PRELUDE):
+        return False
+    # OpenAI-compatible streams can announce a role before inference starts.
+    if isinstance(message.get("choices"), list):
+        for choice in message["choices"]:
+            if not isinstance(choice, dict):
+                continue
+            if choice.get("text"):
+                return True
+            delta = choice.get("delta")
+            if isinstance(delta, dict) and any(value for key, value in delta.items() if key != "role"):
+                return True
+        return False
+    return True
+
+
+async def first_response(resp):
+    if resp.status != 200:
+        return b"", False
+    if resp.content_type != "text/event-stream" or resp.headers.get("Content-Encoding", "identity") != "identity":
+        first = await resp.content.readany()
+        return first, bool(first)
+    # Hold the prelude so a stalled request can still be retried. Do not
+    # retain an unbounded stream of heartbeats or change any forwarded bytes.
+    prefix = bytearray()
+    start = line_start = 0
+    after_cr = False
+    while len(prefix) < 65536:
+        chunk = await resp.content.read(65536 - len(prefix))
+        if not chunk:
+            break
+        offset = len(prefix)
+        prefix.extend(chunk)
+        # SSE permits LF, CRLF and CR, even across transport chunks.
+        for i, byte in enumerate(chunk, offset):
+            if byte == 10 and after_cr:
+                if start == line_start:
+                    start = i + 1
+                line_start = i + 1
+                after_cr = False
+                continue
+            after_cr = byte == 13
+            if byte not in (10, 13):
+                continue
+            if i == line_start:
+                event = bytes(prefix[start:i])
+                if start == 0:
+                    event = event.removeprefix(b"\xef\xbb\xbf")
+                if data_event(event):
+                    return bytes(prefix), True
+                start = i + 1
+            line_start = i + 1
+    return bytes(prefix), False
+
+
 def app_for(gate, s, session):
     async def handle(r):
         if r.path == "/gate": return web.json_response(gate.events)
@@ -94,7 +174,7 @@ def app_for(gate, s, session):
         out = None
         async def ask():
             resp = await session.request(r.method, s.url + r.path_qs, data=body or None, headers={k: v for k, v in r.headers.items() if k.lower() not in HOP}, allow_redirects=False)
-            try: return resp, (await resp.content.readany() if judged else None)      # judged: hold the reply until there is a first token
+            try: return resp, (await first_response(resp) if judged else (b"", False))
             except BaseException: resp.close(); raise
         task = asyncio.create_task(ask()); resp = None
         try:
@@ -103,12 +183,12 @@ def app_for(gate, s, session):
                 try: await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
                 finally: stop.cancel()
                 if not task.done(): return no("no first token in time")
-            resp, first = await task
-            if judged and resp.status == 200 and first: gate.token(s, key)
+            resp, (first, progress) = await task
+            if progress: gate.token(s, key)
             out = web.StreamResponse(status=resp.status, headers={k: v for k, v in resp.headers.items() if k.lower() not in HOP}); await out.prepare(r)
             if first: await out.write(first)
             async for chunk in resp.content.iter_any():
-                if judged: s.last_token = gate.clock()
+                if progress: s.last_token = gate.clock()
                 await out.write(chunk)
             await out.write_eof(); return out
         except (aiohttp.ClientError, ConnectionError):      # the server refused or broke off: do the same to the router
