@@ -14,7 +14,7 @@ BREAKS = [      # file, what is there, what to put instead, test file that has t
     ("counting.py", "sum(x > 1 for x in good)", 'sum(r["took"] > 1 for r in d)', "test_counting.py"),
     ("matrix.py", "min(v)} to {max(v)", "max(v)} to {min(v)", "test_tables.py"),
     ("matrix.py", 'if r["tag"] or "error" in r', 'if "error" in r', "test_tables.py"),
-    ("README.md", "| `hang` | cache_aware | 14 to 17 |", "| `hang` | cache_aware | 13 to 17 |", "test_tables.py"),
+    ("REPORT.md", "| `hang` | cache_aware | 14 to 17 |", "| `hang` | cache_aware | 13 to 17 |", "test_tables.py"),
     ("events.py", r"\w+ -> open\b", r"closed -> open\b", "test_events.py"),
     ("events.py", "- busy - down", "- busy", "test_events.py"),
     ("events.py", '"free": busy.discard, ', "", "test_events.py"),

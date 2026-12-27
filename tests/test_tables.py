@@ -16,9 +16,16 @@ def test_short_table(tmp_path, monkeypatch, capsys):
 def test_readme_agrees_with_the_raw_results(): assert not check_readme.main()
 
 def test_a_wrong_number_is_noticed(tmp_path, capsys):
-    text = (pathlib.Path(check_readme.HERE) / "README.md").read_text(); p = tmp_path / "x.md"
+    text = (pathlib.Path(check_readme.HERE) / "REPORT.md").read_text(); p = tmp_path / "x.md"
     for a, b in (("| `hang` | round_robin | 150 | 150 |", "| `hang` | round_robin | 150 | 151 |"), ("## Not proven\n", "## Not proven\n- It lost 77 requests.\n")):
         assert a in text; p.write_text(text.replace(a, b)); assert check_readme.main(p)
+
+def test_overview_matches_report(tmp_path):
+    text = (check_readme.HERE / "README.md").read_text()
+    assert "| Failed, of 600 | 150 |" in text
+    altered = tmp_path / "summary.md"
+    altered.write_text(text.replace("| Failed, of 600 | 150 |", "| Failed, of 600 | 149 |"))
+    assert check_readme.main(summary=altered)
 
 def cards(**change):
     """Made-up results in which the gate passes everything. change: (tag, fault) -> fields to set."""

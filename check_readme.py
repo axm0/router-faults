@@ -1,4 +1,4 @@
-"""Checks the measured numbers in README.md against the raw results. Fails if one is wrong, or if one is neither measured nor listed under SETTINGS.
+"""Checks the measured numbers in REPORT.md against the raw results. Fails if one is wrong, or if one is neither measured nor listed under SETTINGS.
 
 python check_readme.py
 """
@@ -165,7 +165,7 @@ def verdicts(version):
     lines = []; judge.judge(judge.load(version), judge.FILES[version][0], lines.append); return lines
 
 def facts():
-    """Text that must be in the README, built from the raw results."""
+    """Text that must be in the report, built from the raw results."""
     f = load("results.jsonl"); real = load("results-real.jsonl"); conv = load("results-affinity.jsonl"); probe = load("results-probe.jsonl"); out = []
     vs = ("smg-1.18.0", "smg-main", "vllm-0.1.18.1", "vllm-main"); RR, P2, CA = "round_robin", "power_of_two", "cache_aware"
     # the first table
@@ -241,17 +241,22 @@ SETTINGS = ["vLLM 0.35.0", "SMG 1.18.0 and main `7d1f72bc`, vLLM router 0.1.18.1
     "The runs with Qwen2.5-7B: a rented computer with four RTX PRO 4000 Blackwell and 32 processor cores", "gives up after 60 seconds, as many do", "| Policy | smg-main, 8 s | smg-main, 60 s | vllm-main, 8 s | vllm-main, 60 s |", "0.27, but there", "/health_generate --health-check-interval-secs 1", "The 5 second check keeps the default of 60",
     "**Why SMG swings at 90% load:** it marks a server as busy when 8 requests wait there", "Default and gate 3 are from the judged runs", "On SMG at 90% load more failed after that", "about 16,000 bytes and clients", "LiteLLM has a limit", "vLLM answers 200 before the first token", "the vLLM router's own `--request-timeout-secs 3` was enough", "Gate 3 | Back after, gate 3 | Added delay |", "Gate 3 | Back after, gate 3 |", "version 3 exists", "version 3 needed anything"]
 
-def main(path=HERE / "README.md"):
+def main(path=HERE / "REPORT.md", summary=HERE / "README.md"):
     text = pathlib.Path(path).read_text(); left = re.sub(r"```.*?```", " ", text, flags=re.S); bad = []
     for x in sorted(facts(), key=len, reverse=True):
-        if x not in text: bad.append("not in the README, or different: " + x)
+        if x not in text: bad.append("not in the report, or different: " + x)
         left = left.replace(x, " ")
     measured = len(facts())
     for x in SETTINGS:
-        if x not in text: bad.append("listed under SETTINGS but gone from the README: " + x)
+        if x not in text: bad.append("listed under SETTINGS but gone from the report: " + x)
         left = left.replace(x, " ")
     left = re.sub(r"\[[^\]]*\]\([^)]*\)|`[\w./-]+:\d+`|^\d+\. ", " ", left, flags=re.M)      # links, code lines, list numbers
     for l in left.splitlines():
         if re.search(r"(?<![A-Za-z_])\d", l): bad.append("number without a source: " + l.strip()[:600])
+    # The overview quotes a subset of the verified benchmark table.
+    overview = pathlib.Path(summary).read_text()
+    for line in overview.splitlines():
+        if line.startswith("|") and line not in text.splitlines():
+            bad.append("README row differs from report: " + line)
     print("\n".join(bad) or f"all numbers agree with the raw results ({measured} statements)"); return bool(bad)
 if __name__ == "__main__": sys.exit(main(*sys.argv[1:]))
