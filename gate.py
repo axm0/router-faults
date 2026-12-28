@@ -21,7 +21,7 @@ GET /gate on any port lists what happened. The idea is old: load balancers call 
 outlier detection, and LiteLLM has a limit for the first token (stream_ttft_timeout). For most uses the router's own health check on
 /health_generate every second does nearly as well without an extra program, see the README.
 """
-import asyncio, bisect, itertools, json, os, sys, time
+import asyncio, bisect, itertools, json, os, re, sys, time
 import aiohttp
 from aiohttp import web
 
@@ -121,42 +121,67 @@ def data_event(event):
     return True
 
 
-async def first_response(resp):
+class StreamProgress:
+    """Keep SSE framing across reads, even past the first output event."""
+    def __init__(self):
+        self.event = bytearray()
+        self.in_line = self.after_cr = self.oversized = False
+        self.first = True
+
+    def feed(self, chunk):
+        progress = False
+        start = 0
+        for match in re.finditer(rb"\r\n?|\n", chunk):
+            i = match.start()
+            if i == 0 and self.after_cr and chunk[0] == 10:
+                start = 1
+                continue
+            if self.in_line or i > start:
+                self.append(chunk[start:i])
+                self.append(b"\n")
+                self.in_line = False
+            else:
+                event = bytes(self.event)
+                if self.first:
+                    event = event.removeprefix(b"\xef\xbb\xbf")
+                if not self.oversized and data_event(event):
+                    progress = True
+                self.event.clear()
+                self.first = self.oversized = False
+            start = match.end()
+        if start < len(chunk):
+            self.in_line = True
+            self.append(chunk[start:])
+        self.after_cr = chunk.endswith(b"\r")
+        return progress
+
+    def append(self, part):
+        if len(self.event) + len(part) > 65536:
+            self.oversized = True
+        if not self.oversized:
+            self.event.extend(part)
+
+
+def is_sse(resp):
+    return resp.content_type == "text/event-stream" and resp.headers.get("Content-Encoding", "identity") == "identity"
+
+
+async def first_response(resp, events=None):
     if resp.status != 200:
         return b"", False
-    if resp.content_type != "text/event-stream" or resp.headers.get("Content-Encoding", "identity") != "identity":
+    if not is_sse(resp):
         first = await resp.content.readany()
         return first, bool(first)
-    # Hold the prelude so a stalled request can still be retried. Do not
-    # retain an unbounded stream of heartbeats or change any forwarded bytes.
+    # Keep retries possible until a data event arrives or the prelude hits its cap.
+    events = events or StreamProgress()
     prefix = bytearray()
-    start = line_start = 0
-    after_cr = False
     while len(prefix) < 65536:
         chunk = await resp.content.read(65536 - len(prefix))
         if not chunk:
             break
-        offset = len(prefix)
         prefix.extend(chunk)
-        # SSE permits LF, CRLF and CR, even across transport chunks.
-        for i, byte in enumerate(chunk, offset):
-            if byte == 10 and after_cr:
-                if start == line_start:
-                    start = i + 1
-                line_start = i + 1
-                after_cr = False
-                continue
-            after_cr = byte == 13
-            if byte not in (10, 13):
-                continue
-            if i == line_start:
-                event = bytes(prefix[start:i])
-                if start == 0:
-                    event = event.removeprefix(b"\xef\xbb\xbf")
-                if data_event(event):
-                    return bytes(prefix), True
-                start = i + 1
-            line_start = i + 1
+        if events.feed(chunk):
+            return bytes(prefix), True
     return bytes(prefix), False
 
 
@@ -172,9 +197,10 @@ def app_for(gate, s, session):
                 if end is None: return no("server is out")
             elif s.out: return no("server is out")
         out = None
+        events = StreamProgress() if judged else None
         async def ask():
             resp = await session.request(r.method, s.url + r.path_qs, data=body or None, headers={k: v for k, v in r.headers.items() if k.lower() not in HOP}, allow_redirects=False)
-            try: return resp, (await first_response(resp) if judged else (b"", False))
+            try: return resp, (await first_response(resp, events) if judged else (b"", False))
             except BaseException: resp.close(); raise
         task = asyncio.create_task(ask()); resp = None
         try:
@@ -188,7 +214,8 @@ def app_for(gate, s, session):
             out = web.StreamResponse(status=resp.status, headers={k: v for k, v in resp.headers.items() if k.lower() not in HOP}); await out.prepare(r)
             if first: await out.write(first)
             async for chunk in resp.content.iter_any():
-                if progress: s.last_token = gate.clock()
+                if progress and (not is_sse(resp) or events.feed(chunk)):
+                    s.last_token = gate.clock()
                 await out.write(chunk)
             await out.write_eof(); return out
         except (aiohttp.ClientError, ConnectionError):      # the server refused or broke off: do the same to the router

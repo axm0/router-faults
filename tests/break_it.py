@@ -21,6 +21,7 @@ BREAKS = [      # file, what is there, what to put instead, test file that has t
     ("router-events.jsonl", '"tag": "extra1-fast1", "fault": "hang", "rep": 1, "opened": 0}\n{"version": "vllm-main"', '"tag": "extra1-fast1", "fault": "hang", "rep": 1, "opened": 1}\n{"version": "vllm-main"', "test_events.py"),
     ("worker.py", 'if mode != "hang": gauge, last_step', "gauge, last_step", "test_worker.py"),
     ("worker.py", "mine % 2", "served % 2", "test_worker.py"),
+    ("gate.py", "if progress and (not is_sse(resp) or events.feed(chunk)):", "if progress:", "test_live_stall.py"),
     ("gate.py", "if len(late) < self.count or now - s.last_token <= limit: continue", "if len(late) < self.count: continue", "test_gate.py"),
     ("gate.py", "sum(n for _, n, _ in s.waiting.values())", "max((n for _, n, _ in s.waiting.values()), default=0)", "test_gate.py"),
     ("gate.py", "s.last_token = self.clock(); s.left = 0;", "s.last_token = self.clock();", "test_gate.py"),

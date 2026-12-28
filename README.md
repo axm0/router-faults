@@ -47,12 +47,18 @@ The one-second checks were added after the planned experiment.
 
 [The gate](gate.py) watches for progress in the response stream. It asks the
 router to retry requests that haven't received a token yet. Before restoring
-normal traffic, it waits for a probe request to receive streaming data. A router health check can redirect future requests, but
-it can't rescue a request that's already waiting.
+normal traffic, it waits for a probe request to receive streaming data. A router
+health check can redirect future requests, but it can't rescue a request
+that's already waiting.
 
-The gate passed 28 of 30 checks. With long prompts the worst run lost 36
+In the original GPU runs the gate passed 28 of 30 checks. With long prompts the worst run lost 36
 requests versus 35 without the gate. With a slow server one run lost 13
 versus none. [The scoring rules](judge.py) count both as failures.
+
+A [local HTTP test](tests/test_live_stall.py) covers a separate case. The server
+answers health checks and sends keepalives on an old stream while new requests
+stall. The updated gate ignores those keepalives even after the first answer.
+This change has not been measured in the GPU runs above.
 
 ## Limits and reproduction
 
